@@ -1,0 +1,89 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/chaneasy/codex-speedbar
+cpu: Apple M1 Pro
+BenchmarkPoll/NoSelection-10 	   10000	    104766 ns/op	    7321 B/op	     103 allocs/op
+BenchmarkPoll/NoSelection-10 	   10000	    104800 ns/op	    7297 B/op	     103 allocs/op
+BenchmarkPoll/NoSelection-10 	   10000	    104538 ns/op	    7296 B/op	     103 allocs/op
+BenchmarkPoll/NoSelection-10 	   10000	    104635 ns/op	    7248 B/op	     103 allocs/op
+BenchmarkPoll/NoSelection-10 	   10000	    104516 ns/op	    7296 B/op	     103 allocs/op
+BenchmarkPoll/Unchanged-10   	    2856	    417117 ns/op	   23248 B/op	     344 allocs/op
+BenchmarkPoll/Unchanged-10   	    2860	    417334 ns/op	   23248 B/op	     344 allocs/op
+BenchmarkPoll/Unchanged-10   	    2863	    417353 ns/op	   23244 B/op	     344 allocs/op
+BenchmarkPoll/Unchanged-10   	    2872	    415424 ns/op	   23247 B/op	     344 allocs/op
+BenchmarkPoll/Unchanged-10   	    2845	    424160 ns/op	   23239 B/op	     344 allocs/op
+BenchmarkPoll/WithChild-10   	    2409	    492169 ns/op	   25282 B/op	     379 allocs/op
+BenchmarkPoll/WithChild-10   	    2388	    487618 ns/op	   25382 B/op	     379 allocs/op
+BenchmarkPoll/WithChild-10   	    2415	    494372 ns/op	   25373 B/op	     379 allocs/op
+BenchmarkPoll/WithChild-10   	    2390	    490533 ns/op	   25370 B/op	     379 allocs/op
+BenchmarkPoll/WithChild-10   	    2396	    491136 ns/op	   25377 B/op	     379 allocs/op
+BenchmarkPoll/Append-10      	    2637	    454636 ns/op	   90284 B/op	     371 allocs/op
+BenchmarkPoll/Append-10      	    2608	    454508 ns/op	   90294 B/op	     371 allocs/op
+BenchmarkPoll/Append-10      	    2600	    453719 ns/op	   90296 B/op	     371 allocs/op
+BenchmarkPoll/Append-10      	    2629	    454020 ns/op	   90295 B/op	     371 allocs/op
+BenchmarkPoll/Append-10      	    2619	    454176 ns/op	   90303 B/op	     371 allocs/op
+BenchmarkReadUnchanged-10    	   17292	     69421 ns/op	    1848 B/op	      30 allocs/op
+BenchmarkReadUnchanged-10    	   17385	     69038 ns/op	    1848 B/op	      30 allocs/op
+BenchmarkReadUnchanged-10    	   17307	     69263 ns/op	    1848 B/op	      30 allocs/op
+BenchmarkReadUnchanged-10    	   17300	     69193 ns/op	    1848 B/op	      30 allocs/op
+BenchmarkReadUnchanged-10    	   17224	     69558 ns/op	    1848 B/op	      30 allocs/op
+BenchmarkReplay/ToolBytes=0/File-10    	     126	   9505007 ns/op	  93.09 MB/s	 3941742 B/op	   63546 allocs/op
+BenchmarkReplay/ToolBytes=0/File-10    	     126	   9474436 ns/op	  93.39 MB/s	 3941725 B/op	   63546 allocs/op
+BenchmarkReplay/ToolBytes=0/File-10    	     126	   9453103 ns/op	  93.60 MB/s	 3941754 B/op	   63546 allocs/op
+BenchmarkReplay/ToolBytes=0/File-10    	     126	   9460356 ns/op	  93.53 MB/s	 3941751 B/op	   63546 allocs/op
+BenchmarkReplay/ToolBytes=0/File-10    	     126	   9467720 ns/op	  93.46 MB/s	 3941735 B/op	   63546 allocs/op
+BenchmarkReplay/ToolBytes=0/Memory-10  	     129	   9255209 ns/op	  95.58 MB/s	 3808533 B/op	   63511 allocs/op
+BenchmarkReplay/ToolBytes=0/Memory-10  	     129	   9233541 ns/op	  95.81 MB/s	 3808535 B/op	   63511 allocs/op
+BenchmarkReplay/ToolBytes=0/Memory-10  	     129	   9254890 ns/op	  95.59 MB/s	 3808536 B/op	   63511 allocs/op
+BenchmarkReplay/ToolBytes=0/Memory-10  	     128	   9266268 ns/op	  95.47 MB/s	 3808532 B/op	   63511 allocs/op
+BenchmarkReplay/ToolBytes=0/Memory-10  	     129	   9226242 ns/op	  95.88 MB/s	 3808538 B/op	   63511 allocs/op
+BenchmarkReplay/ToolBytes=8192/File-10 	      34	  33464821 ns/op	 277.11 MB/s	 3941710 B/op	   63546 allocs/op
+BenchmarkReplay/ToolBytes=8192/File-10 	      34	  33541042 ns/op	 276.48 MB/s	 3941716 B/op	   63546 allocs/op
+BenchmarkReplay/ToolBytes=8192/File-10 	      34	  33596790 ns/op	 276.02 MB/s	 3941713 B/op	   63546 allocs/op
+BenchmarkReplay/ToolBytes=8192/File-10 	      34	  33477940 ns/op	 277.00 MB/s	 3941717 B/op	   63546 allocs/op
+BenchmarkReplay/ToolBytes=8192/File-10 	      34	  33430033 ns/op	 277.40 MB/s	 3941718 B/op	   63546 allocs/op
+BenchmarkReplay/ToolBytes=8192/Memory-10         	      36	  32538955 ns/op	 284.99 MB/s	 3808499 B/op	   63511 allocs/op
+BenchmarkReplay/ToolBytes=8192/Memory-10         	      36	  32582236 ns/op	 284.61 MB/s	 3808491 B/op	   63511 allocs/op
+BenchmarkReplay/ToolBytes=8192/Memory-10         	      36	  32534374 ns/op	 285.03 MB/s	 3808502 B/op	   63511 allocs/op
+BenchmarkReplay/ToolBytes=8192/Memory-10         	      36	  32530829 ns/op	 285.06 MB/s	 3808503 B/op	   63511 allocs/op
+BenchmarkReplay/ToolBytes=8192/Memory-10         	      36	  32579812 ns/op	 284.63 MB/s	 3808500 B/op	   63511 allocs/op
+BenchmarkFormat-10                               	  325873	      3686 ns/op	     488 B/op	      53 allocs/op
+BenchmarkFormat-10                               	  326121	      3684 ns/op	     488 B/op	      53 allocs/op
+BenchmarkFormat-10                               	  326840	      3690 ns/op	     488 B/op	      53 allocs/op
+BenchmarkFormat-10                               	  324780	      3683 ns/op	     488 B/op	      53 allocs/op
+BenchmarkFormat-10                               	  325464	      3687 ns/op	     488 B/op	      53 allocs/op
+BenchmarkIcon-10                                 	25263246	        47.81 ns/op	       0 B/op	       0 allocs/op
+BenchmarkIcon-10                                 	25264042	        47.74 ns/op	       0 B/op	       0 allocs/op
+BenchmarkIcon-10                                 	25201392	        47.65 ns/op	       0 B/op	       0 allocs/op
+BenchmarkIcon-10                                 	25177730	        47.61 ns/op	       0 B/op	       0 allocs/op
+BenchmarkIcon-10                                 	25219885	        47.66 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/chaneasy/codex-speedbar	65.904s
+
+macOS process and drawing samples
+hidden 10.25 s  0.4545% CPU  54.20 MiB RSS  18.74 MiB footprint
+standby 10.25 s  0.0277% CPU  15.88 MiB RSS  8.52 MiB footprint
+hidden 10.26 s  0.4574% CPU  54.22 MiB RSS  18.75 MiB footprint
+standby 10.26 s  0.0347% CPU  15.88 MiB RSS  8.52 MiB footprint
+hidden 10.27 s  0.4265% CPU  54.22 MiB RSS  18.75 MiB footprint
+standby 10.27 s  0.0332% CPU  15.88 MiB RSS  8.52 MiB footprint
+Icon bitmap 40 x 40
+icon 54.71 us  window list 220.41 us
+icon 54.85 us  window list 221.66 us
+icon 54.39 us  window list 207.17 us
+icon 54.39 us  window list 215.67 us
+icon 54.55 us  window list 205.47 us
+
+CPU samples, Poll/Unchanged (cumulative)
+Duration: 4.31s, Total samples = 4.13s (95.90%)
+      flat  flat%   sum%        cum   cum%
+         0     0% 69.49%      1.88s 45.52%  github.com/chaneasy/codex-speedbar.selection
+         0     0% 69.49%      1.18s 28.57%  github.com/chaneasy/codex-speedbar.family
+         0     0% 86.20%      0.53s 12.83%  github.com/chaneasy/codex-speedbar.(*panel).read
+
+CPU samples, Replay/ToolBytes=8192/Memory (cumulative)
+Duration: 4.88s, Total samples = 4.25s (87.00%)
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      3.89s 91.53%  github.com/chaneasy/codex-speedbar.(*stream).ingest
+     0.01s  0.24%  0.24%      3.74s 88.00%  encoding/json.Unmarshal
+     1.18s 27.76% 28.00%      2.49s 58.59%  encoding/json.checkValid

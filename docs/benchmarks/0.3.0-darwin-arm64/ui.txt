@@ -1,0 +1,20 @@
+PASS --self-test
+PASS --self-test en
+PASS --self-test en dark
+PASS --self-test en dark up
+PASS --self-test live compact
+PASS --self-test live
+PASS --self-test live dark
+PASS --self-test live up
+PASS --self-test live reduced
+PASS --self-test live frame=5
+PASS --self-test live icon-ms=485
+PASS --self-test measured
+PASS --self-test partial
+PASS --self-test error
+PASS --self-test wide
+PASS --self-test waiting
+PASS --self-test generation
+PASS --self-test open-ms=80
+PASS --self-test close-ms=150
+PASS --self-test dark up open-ms=165

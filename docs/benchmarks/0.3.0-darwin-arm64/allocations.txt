@@ -1,0 +1,11 @@
+Alloc/Poll/Unchanged 156.00 B/op 4.00 allocs/op
+Alloc/ReadUnchanged 0.00 B/op 0.00 allocs/op
+Alloc/Poll/Append 288.33 B/op 4.00 allocs/op
+Alloc/Poll/WithChild 156.00 B/op 4.00 allocs/op
+Alloc/Poll/NoSelection 40.00 B/op 1.00 allocs/op
+Alloc/Replay/ToolBytes=0/File 207325.00 B/op 1055.00 allocs/op
+Alloc/Replay/ToolBytes=0/Memory 137937.00 B/op 1038.00 allocs/op
+Alloc/Replay/ToolBytes=8192/File 216892.00 B/op 1055.00 allocs/op
+Alloc/Replay/ToolBytes=8192/Memory 137937.00 B/op 1038.00 allocs/op
+Alloc/Format 383.00 B/op 35.00 allocs/op
+Alloc/Icon 0.00 B/op 0.00 allocs/op

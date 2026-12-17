@@ -1,0 +1,5 @@
+{"payload":{"base_instructions":"DO_NOT_RETURN","id":"aaaaaaaa-1111-2222-3333-444444444444","originator":"Codex Desktop","thread_source":"user"},"timestamp":"2025-01-01T00:00:00Z","type":"session_meta"}
+{"payload":{"turn_id":"t","type":"task_started"},"timestamp":"2025-01-01T00:00:00.001Z","type":"event_msg"}
+{"payload":{"completed_at_ms":1735689601300,"item":{"text":"DO_NOT_RETURN","type":"Reasoning"},"started_at_ms":1735689600100,"turn_id":"t","type":"item_completed"},"timestamp":"2025-01-01T00:00:01.3Z","type":"event_msg"}
+{"payload":{"completed_at_ms":1735689602100,"item":{"text":"DO_NOT_RETURN","type":"AgentMessage"},"started_at_ms":1735689601300,"turn_id":"t","type":"item_completed"},"timestamp":"2025-01-01T00:00:02.1Z","type":"event_msg"}
+{"payload":{"response_id":"resp1","thread_token_usage":{"total_tokens":99999999},"turn_id":"t","usage":{"cached_input_tokens":900,"input_tokens":1000,"output_tokens":100,"reasoning_output_tokens":60}},"timestamp":"2025-01-01T00:00:02.2Z","type":"token_usage_record"}

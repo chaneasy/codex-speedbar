@@ -6,7 +6,7 @@
 
 Codex Speedbar follows the selected local chat in Codex Desktop. Switch chats to see that conversation’s speed, cache hit rate and token totals. Hover to compare the last completed turn with the whole session.
 
-**Stable · `0.2.1`** — While visible, the meter checks for new records roughly every 500 ms. During estimation and live sampling, the three strokes rise and brighten in sequence. With reduced motion enabled, the three bars stay still and hover transitions are instant. The header tracks the current turn’s request average. Values with ≈ include an estimate. Once the turn ends, Avg matches Request avg. under Last turn. If unavailable, the meter falls back to the full turn average, then the latest request.
+**Version `0.3.0`** — While visible, the meter responds to log changes, coalesces bursts and rechecks the active thread and its children roughly every 500 ms. During estimation and live sampling, the three strokes rise and brighten in sequence. With reduced motion enabled, the three bars stay still and hover transitions are instant. The header tracks the current turn’s request average. Values with ≈ include an estimate. Once the turn ends, Avg matches Request avg. under Last turn. If unavailable, the meter falls back to the full turn average, then the latest request.
 
 <p align="center">
   <img src="docs/images/speedbar-en.png" width="280" alt="Expanded Speedbar showing a live estimate of 52.3 tokens per second and a 94.2% cache hit rate">
@@ -101,11 +101,11 @@ codex plugin marketplace remove speedbar
 
 ## Build from source
 
-For development on macOS, use Go 1.25 or later and the Xcode Command Line Tools. Run these commands at the repository root.
+The Rust core drives AppKit on macOS and Win32/GDI on Windows. See the [architecture and build notes](docs/architecture.md) and [Go vs Rust benchmarks](docs/performance-rust.md) (Chinese). On macOS with Rust and the Xcode Command Line Tools installed, run the following commands.
 
 ```sh
-go test -race .
-./scripts/build.sh
+cargo test --locked
+cargo build --release --locked
 ```
 
-The [build script](scripts/build.sh) replaces the Mac and Windows binaries in the marketplace and regenerates `SHA256SUMS.txt`. Compiler and SDK versions can affect the resulting hashes.
+The [packaging script](scripts/build.sh) also needs Python 3, LLVM-MinGW and the corresponding Rust targets. It updates all three plugin executables, third-party notices and `SHA256SUMS.txt`. The [benchmark suite](scripts/compare.sh) uses archived measurements and runs without Go.

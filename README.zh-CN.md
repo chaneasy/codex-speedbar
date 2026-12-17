@@ -6,7 +6,7 @@
 
 Codex Speedbar 是 Codex 桌面版的悬浮速度计，默认固定在 Codex 所在屏幕的右上角。切换本地聊天时，速度、缓存命中率和 Token 用量会跟着切换。悬停可对比上一轮完整问答和当前会话的累计数据。
 
-**正式版 · `0.2.1`**　悬浮窗可见时约每 500 毫秒读取一次当前会话及其子任务的增量记录。显示「预估」或「实时」时，左侧三条短线依次升高、变亮再回落，表示正在测速。开启系统减少动态效果后，图标保持静止，悬浮窗直接展开或收起。顶栏跟踪本轮主会话的请求均速。带 ≈ 的读数含估算，问答结束后「均速」与展开面板中上一轮的「请求均速」一致。缺少请求计时时，依次尝试显示「上轮」问答均速和「最近」请求速度。
+**当前版本 · `0.3.0`**　悬浮窗可见时，日志变化会触发增量读取。程序会合并密集通知，并约每 500 毫秒复核当前会话及其子任务。显示「预估」或「实时」时，左侧三条短线依次升高、变亮再回落，表示正在测速。开启系统减少动态效果后，图标保持静止，悬浮窗直接展开或收起。顶栏跟踪本轮主会话的请求均速。带 ≈ 的读数含估算，问答结束后「均速」与展开面板中上一轮的「请求均速」一致。缺少请求计时时，依次尝试显示「上轮」问答均速和「最近」请求速度。
 
 <p align="center">
   <img src="docs/images/speedbar-zh-CN.png" width="280" alt="悬浮窗显示实时速度约 52.3 tok/s，最近请求 48.6 tok/s，缓存命中率 94.2%">
@@ -101,11 +101,11 @@ codex plugin marketplace remove speedbar
 
 ## 从源码构建
 
-开发者可在 macOS 上使用 Go 1.25 或更高版本及 Xcode 命令行工具，在仓库根目录执行以下命令。
+核心使用 Rust，macOS 通过 AppKit 绘制，Windows 通过 Win32/GDI 绘制。见 [架构和构建说明](docs/architecture.md) 及 [Go 与 Rust 性能对比](docs/performance-rust.md)。在 macOS 上准备 Rust 和 Xcode 命令行工具，然后运行以下命令。
 
 ```sh
-go test -race .
-./scripts/build.sh
+cargo test --locked
+cargo build --release --locked
 ```
 
-[构建脚本](scripts/build.sh) 会替换插件市场中的 Mac 和 Windows 原生程序，并重新生成 `SHA256SUMS.txt`。不同的编译器和 SDK 版本可能影响校验值。
+[打包脚本](scripts/build.sh) 需要 Python 3、LLVM-MinGW 和相应 Rust 目标。它会更新仓库中的三个插件程序、第三方声明和 `SHA256SUMS.txt`。[性能复测](scripts/compare.sh) 使用保存的历史基准，全程无需安装 Go。

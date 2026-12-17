@@ -1,0 +1,13 @@
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+Apple M1 Pro
+go version go1.25.14 darwin/arm64
+rustc 1.99.0 (b940084d7 2026-09-28)
+0.2.1
+86873b6101baffd9a0424d55f3d56968bdac02dc9149ab5b51ea94e4d254d3c2
+0.3.0
+69da7c1a20cd86fa7c2d1979dbd9d5a911ee5d62f89b66d5c6799deff3512861
+884818
+9273426
+10158244

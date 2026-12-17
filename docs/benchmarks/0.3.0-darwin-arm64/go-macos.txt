@@ -1,0 +1,12 @@
+hidden 10.27 s  0.4424% CPU  54.41 MiB RSS  18.92 MiB footprint
+standby 10.27 s  0.0331% CPU  16.25 MiB RSS  8.91 MiB footprint
+hidden 10.27 s  0.4325% CPU  54.41 MiB RSS  18.92 MiB footprint
+standby 10.27 s  0.0306% CPU  16.25 MiB RSS  8.91 MiB footprint
+hidden 10.29 s  0.4245% CPU  54.42 MiB RSS  18.94 MiB footprint
+standby 10.29 s  0.0314% CPU  16.25 MiB RSS  8.91 MiB footprint
+Icon bitmap 40 x 40
+icon 54.87 us  window list 215.19 us
+icon 54.80 us  window list 206.91 us
+icon 54.55 us  window list 229.20 us
+icon 54.67 us  window list 207.99 us
+icon 54.84 us  window list 228.70 us

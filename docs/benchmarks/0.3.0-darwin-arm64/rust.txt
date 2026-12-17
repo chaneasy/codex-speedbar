@@ -1,0 +1,55 @@
+BenchmarkPoll/NoSelection 196607 3345.58 ns/op
+BenchmarkPoll/Unchanged 65535 12580.92 ns/op
+BenchmarkPoll/WithChild 65535 14574.33 ns/op
+BenchmarkPoll/Append 4096 16613.75 ns/op
+BenchmarkReadUnchanged 262143 2133.99 ns/op
+BenchmarkReplay/ToolBytes=0/File 255 2772200.82 ns/op 319.18 MB/s
+BenchmarkReplay/ToolBytes=0/Memory 255 2646921.73 ns/op 334.22 MB/s
+BenchmarkReplay/ToolBytes=8192/File 127 4261019.35 ns/op 2176.34 MB/s
+BenchmarkReplay/ToolBytes=8192/Memory 255 3577716.01 ns/op 2591.95 MB/s
+BenchmarkFormat 262143 2218.72 ns/op
+BenchmarkIcon 101842943 4.91 ns/op
+BenchmarkPoll/NoSelection 196607 3387.17 ns/op
+BenchmarkPoll/Unchanged 65535 12884.05 ns/op
+BenchmarkPoll/WithChild 65535 14922.94 ns/op
+BenchmarkPoll/Append 4096 16553.35 ns/op
+BenchmarkReadUnchanged 262143 2155.05 ns/op
+BenchmarkReplay/ToolBytes=0/File 255 2774041.34 ns/op 318.96 MB/s
+BenchmarkReplay/ToolBytes=0/Memory 255 2649487.42 ns/op 333.89 MB/s
+BenchmarkReplay/ToolBytes=8192/File 127 4173453.74 ns/op 2222.00 MB/s
+BenchmarkReplay/ToolBytes=8192/Memory 255 3585612.58 ns/op 2586.24 MB/s
+BenchmarkFormat 262143 2216.02 ns/op
+BenchmarkIcon 101711871 4.92 ns/op
+BenchmarkPoll/NoSelection 196607 3366.97 ns/op
+BenchmarkPoll/Unchanged 65535 12474.18 ns/op
+BenchmarkPoll/WithChild 65535 14682.80 ns/op
+BenchmarkPoll/Append 4096 16417.64 ns/op
+BenchmarkReadUnchanged 262143 2139.81 ns/op
+BenchmarkReplay/ToolBytes=0/File 255 2769554.90 ns/op 319.48 MB/s
+BenchmarkReplay/ToolBytes=0/Memory 255 2647509.96 ns/op 334.14 MB/s
+BenchmarkReplay/ToolBytes=8192/File 127 4158652.56 ns/op 2229.91 MB/s
+BenchmarkReplay/ToolBytes=8192/Memory 255 3592299.67 ns/op 2581.43 MB/s
+BenchmarkFormat 262143 2217.87 ns/op
+BenchmarkIcon 101842943 4.91 ns/op
+BenchmarkPoll/NoSelection 196607 3393.88 ns/op
+BenchmarkPoll/Unchanged 65535 12510.36 ns/op
+BenchmarkPoll/WithChild 65535 14669.17 ns/op
+BenchmarkPoll/Append 4096 16397.58 ns/op
+BenchmarkReadUnchanged 262143 2137.82 ns/op
+BenchmarkReplay/ToolBytes=0/File 255 2768299.84 ns/op 319.63 MB/s
+BenchmarkReplay/ToolBytes=0/Memory 255 2648803.27 ns/op 333.98 MB/s
+BenchmarkReplay/ToolBytes=8192/File 127 4158677.83 ns/op 2229.90 MB/s
+BenchmarkReplay/ToolBytes=8192/Memory 255 3577615.52 ns/op 2592.02 MB/s
+BenchmarkFormat 262143 2219.36 ns/op
+BenchmarkIcon 101842943 4.91 ns/op
+BenchmarkPoll/NoSelection 196607 3385.30 ns/op
+BenchmarkPoll/Unchanged 65535 12469.17 ns/op
+BenchmarkPoll/WithChild 65535 14666.56 ns/op
+BenchmarkPoll/Append 4096 16428.80 ns/op
+BenchmarkReadUnchanged 262143 2203.02 ns/op
+BenchmarkReplay/ToolBytes=0/File 255 2791241.99 ns/op 317.00 MB/s
+BenchmarkReplay/ToolBytes=0/Memory 255 2648248.20 ns/op 334.05 MB/s
+BenchmarkReplay/ToolBytes=8192/File 127 4229956.36 ns/op 2192.32 MB/s
+BenchmarkReplay/ToolBytes=8192/Memory 255 3576678.11 ns/op 2592.70 MB/s
+BenchmarkFormat 262143 2214.07 ns/op
+BenchmarkIcon 101842943 4.91 ns/op
