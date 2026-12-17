@@ -8,10 +8,10 @@ A small floating meter that follows the active Codex Desktop window. Hover to se
 
 ## Install from GitHub
 
-Add this repository as a plugin marketplace, then install **one** plugin matching the OS and CPU of the desktop machine. While this change is in draft, use the preview branch explicitly.
+Add this repository as a plugin marketplace, then install **one** plugin matching the OS and CPU of the desktop machine.
 
 ```sh
-codex plugin marketplace add chaneasy/codex-speedbar --ref feat/speedbar-preview
+codex plugin marketplace add chaneasy/codex-speedbar
 ```
 
 | Desktop platform | Install command |
@@ -56,10 +56,10 @@ codex plugin marketplace remove speedbar
 
 ## 中文安装说明
 
-Codex Speedbar 是跟随 Codex 桌面窗口的悬浮速度计。直接从 GitHub 安装，免下载 ZIP、免编译、免装运行环境。当前预览版在功能分支上，请先添加插件市场。
+Codex Speedbar 是跟随 Codex 桌面窗口的悬浮速度计。直接从 GitHub 安装，免下载 ZIP、免编译、免装运行环境。请先添加插件市场。
 
 ```sh
-codex plugin marketplace add chaneasy/codex-speedbar --ref feat/speedbar-preview
+codex plugin marketplace add chaneasy/codex-speedbar
 ```
 
 再按系统选择一条安装命令。
