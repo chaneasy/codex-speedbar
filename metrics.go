@@ -57,7 +57,7 @@ type Snapshot struct {
 	CacheUnknown                                  bool
 	CacheInput                                    int64
 	LiveTPS                                       float64
-	Estimated, Generating                         bool
+	Estimated, HistoryOnly, Generating            bool
 	LastTPS                                       *float64
 	LastAt                                        int64
 	Previous                                      completedTurn
@@ -66,15 +66,16 @@ type Snapshot struct {
 }
 
 type stream struct {
-	thread, model                        digest
-	created, firstOrdinal                int64
-	agentPath                            string
-	root, modern                         bool
-	previous                             *counts
-	round                                roundTotals
-	pending, inFlight, lastLine, lastEnd int64
-	streaming                            bool
-	generation                           generationWindow
+	thread, model               digest
+	created, firstOrdinal       int64
+	agentPath                   string
+	root, modern                bool
+	previous                    *counts
+	round                       roundTotals
+	pending, inFlight, lastLine int64
+	recent                      []reference
+	streaming                   bool
+	generation                  generationWindow
 }
 
 // The current round is mutable. Publish the previous round only at task_complete.
@@ -321,7 +322,7 @@ func (s *stream) record(a *panel, e event, id digest, c counts) {
 	start, end := s.pending, e.Time.UnixMilli()
 	window := s.generation
 	s.generation = generationWindow{}
-	s.pending, s.inFlight, s.streaming, s.lastEnd = end, 0, false, end
+	s.pending, s.inFlight, s.streaming = end, 0, false
 	if e.P.Turn != "" && s.round.id != "" && e.P.Turn != s.round.id {
 		s.round = roundTotals{id: e.P.Turn}
 		start = 0
@@ -344,29 +345,25 @@ func (s *stream) record(a *panel, e event, id digest, c counts) {
 		a.CacheUnknown = true
 		s.round.cacheUnknown = true
 	}
-	if s.root {
-		s.round.requestTPS, s.round.decodeTPS = nil, nil
-		a.LastTPS, a.LastAt = nil, 0
-	}
-	// End-to-end timing includes the first-token wait. Tool return events
-	// overwrite pending, so time spent executing the tool is excluded.
-	if start == 0 || end < start || end-start > 900_000 || *c.Output == 0 {
+	if !s.root {
 		return
 	}
-	r := measurement{agent: s.thread, model: s.model, start: min(start, end-500), end: end, output: *c.Output}
-	if end >= a.keepFrom {
-		a.recent = append(a.recent, r)
+	s.round.requestTPS, s.round.decodeTPS = nil, nil
+	a.LastTPS, a.LastAt = nil, 0
+	if e.P.Model != "" {
+		s.model = key(e.P.Model)
 	}
-	if s.root {
-		rate := r.speed()
-		a.LastTPS, a.LastAt = &rate, end
-		s.round.requestTPS = &rate
-		if end > start {
-			s.round.requests.add(throughput{r.output, end - start, 1})
-		}
-		if sample := window.sample(c, start, end); sample.ms > 0 {
-			s.round.decodeTPS = sample.rate()
-			s.round.decodes.add(sample)
-		}
+	// Include first-token wait. Tool return events replace the start time.
+	if start == 0 || end <= start || end-start > maxRequestMS || *c.Output == 0 {
+		return
+	}
+	sample := throughput{*c.Output, end - start, 1}
+	s.round.requests.add(sample)
+	s.remember(end, sample)
+	a.LastTPS, a.LastAt = sample.rate(), end
+	s.round.requestTPS = a.LastTPS
+	if decode := window.sample(c, start, end); decode.ms > 0 {
+		s.round.decodeTPS = decode.rate()
+		s.round.decodes.add(decode)
 	}
 }

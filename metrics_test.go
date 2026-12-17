@@ -68,43 +68,79 @@ func toolResult(ms int) string {
 func TestLiveEstimateThenCorrection(t *testing.T) {
 	dir := t.TempDir()
 	a := &panel{}
-	path := put(t, dir, "a", meta("a", "user")+start(1000)+usage(6000, "a", 1000, 950, 500, 300)+toolResult(16000))
+	path := put(t, dir, "a", meta("a", "user")+start(1000)+usage(6000, "a", 1000, 950, 500, 300))
 	read := func(ms int) Snapshot { return a.read(dir, []logFile{{"a", path}}, at(ms)) }
-	if s := read(17000); !s.Estimated || !closeTo(s.LiveTPS, 100.0/3) || s.Output != 500 || s.LastTPS == nil || *s.LastTPS != 100 {
-		t.Fatal(s)
-	}
-	if s := read(19500); s.LiveTPS != 100 || format(s, true).speed != "≈100.0" {
-		t.Fatal(s)
-	}
-	put(t, dir, "a", usage(20000, "b", 500, 400, 600, 20)+finish(20000, 19000, 1000))
-	for ms, want := range map[int]float64{20000: 150, 21000: 100, 22000: 50, 23000: 0} {
-		s := read(ms)
-		if s.Estimated || s.LiveTPS != want || s.LastTPS == nil || *s.LastTPS != 150 || s.Previous.TPS == nil || !closeTo(*s.Previous.TPS, 1100.0/19) || s.Output != 1100 || s.Cached != 1350 {
+	// A tool taking longer than the old window must not dilute the rate.
+	for _, ms := range []int{6000, 7000, 15000} {
+		if s := read(ms); s.Estimated || s.Generating || s.LiveTPS != 100 || s.Output != 500 {
 			t.Fatal(ms, s)
 		}
-		v := format(s, true)
-		if ms < 23000 && v.mode != "实时" {
-			t.Fatal(v)
+	}
+	put(t, dir, "a", toolResult(16000))
+	for _, ms := range []int{16100, 17000, 19500} {
+		s := read(ms)
+		if !s.Estimated || !s.Generating || s.LiveTPS != 100 || format(s, true).speed != "≈100.0" || s.Output != 500 || s.History.Requests.samples != 0 {
+			t.Fatal(ms, s)
 		}
-		if ms == 23000 && (v.mode != "上轮" || v.speed != "57.9" || v.speed+" tok/s" != v.previous.values[0]) {
-			t.Fatal(v)
+	}
+	put(t, dir, "a", usage(20000, "b", 500, 400, 600, 20))
+	measured := read(20000)
+	if measured.Estimated || !closeTo(measured.LiveTPS, 1100.0/9) || measured.LastTPS == nil || *measured.LastTPS != 150 {
+		t.Fatal(measured)
+	}
+	put(t, dir, "a", finish(20000, 19000, 1000))
+	for _, ms := range []int{20000, 21000, 23000, 60000} {
+		s := read(ms)
+		v := format(s, true)
+		if s.LiveTPS != 0 || s.Estimated || s.Output != 1100 || s.Cached != 1350 || v.live || v.mode != "均速" || v.speed != format(measured, true).speed || v.speed+" tok/s" != v.previous.values[2] || v.previous.values[0] != "57.9 tok/s" || v.previous.values[1] != "150.0 tok/s" {
+			t.Fatal(ms, v)
 		}
 	}
 }
-func TestEstimateHistoryAndExpiry(t *testing.T) {
-	s := &stream{thread: key("a"), model: key("m")}
-	rows := []measurement{{s.thread, s.model, 9000, 10000, 100}, {s.thread, s.model, 6000, 9000, 600}, {s.thread, s.model, 5000, 6000, 100}, {s.thread, s.model, 4000, 5000, 1000}, {key("b"), key("n"), 3000, 4000, 1000}}
-	for _, tc := range []struct {
-		now   int64
-		model string
-		want  float64
-	}{{10000, "m", 160}, {620000, "m", 300}, {620000, "n", 1000}, {620000, "p", 400}, {1810001, "m", 0}} {
-		s.model = key(tc.model)
-		got, ok := estimate(rows, s, tc.now)
-		if got != tc.want || ok != (tc.want > 0) {
-			t.Fatal(tc, got, ok)
+
+func TestFirstRequestEstimateIsExplicitAndModelScoped(t *testing.T) {
+	context := func(ms int, model string) string { return record(ms, "turn_context", obj{"model": model}) }
+	prior := start(1000) + context(1001, "m") + usage(3000, "a", 100, 0, 120, 0) + finish(3100, 2100, 200)
+	current := prior + start(4000)
+	s := single(t, current+context(4010, "m"), 4500)
+	if v := format(s, true); !s.HistoryOnly || !s.Estimated || v.mode != "预估" || v.speed != "≈60.0" || s.Output != 120 {
+		t.Fatal(v)
+	}
+	if v := format(single(t, current+context(4010, "n"), 4500), false); v.mode != "Measuring…" || v.speed != "—" {
+		t.Fatal(v)
+	}
+	done := single(t, current+context(4010, "m")+usage(5000, "b", 100, 0, 10, 0)+finish(5100, 1100, 100), 5100)
+	if v := format(done, false); v.mode != "Avg" || v.speed != "10.0" || v.session.values[2] != "43.3 tok/s" {
+		t.Fatal(v)
+	}
+}
+
+func TestProjectedRateWeightsAndScope(t *testing.T) {
+	s := stream{model: key("m"), inFlight: 10000}
+	s.remember(1000, throughput{100, 1000, 1})
+	s.remember(4000, throughput{600, 3000, 1})
+	s.round.requests = throughput{600, 3000, 1}
+	s.remember(5000, throughput{900, 100, 1})   // too short for prediction
+	s.remember(11000, throughput{900, 1000, 1}) // later than request start
+	// Reference rate 175 tok/s. Limit projected weight to the mean 2 s.
+	for ms, want := range map[int64]float64{10000: 0, 11000: 193.75, 12000: 190, 50000: 190, 610001: 0} {
+		if got, ok := s.projectedRate(ms); got != want || ok != (want > 0) {
+			t.Fatal(ms, got, ok)
 		}
 	}
+	s.model = key("other")
+	if _, ok := s.projectedRate(12000); ok {
+		t.Fatal("cross-model prediction")
+	}
+	for i := range maxReferences {
+		s.remember(int64(i+1)*1000, throughput{50, 1000, 1})
+	}
+	if got, ok := s.projectedRate(11000); len(s.recent) != maxReferences || !ok || got != 162.5 {
+		t.Fatal(got, ok)
+	}
+}
+
+func TestEstimateExpiryAndCancellation(t *testing.T) {
 	data := start(1) + usage(1001, "r", 90, 20, 50, 0) + toolResult(2000)
 	for _, tc := range []struct {
 		extra string
@@ -119,7 +155,7 @@ func TestRequestTimingBounds(t *testing.T) {
 	for _, tc := range []struct {
 		from, to int
 		want     float64
-	}{{100, 100, 200}, {100, 500, 200}, {100, 1100, 100}, {100, 99, 0}, {100, 900101, 0}} {
+	}{{100, 100, 0}, {100, 500, 250}, {100, 1100, 100}, {100, 99, 0}, {100, 900101, 0}} {
 		s := single(t, start(tc.from)+usage(tc.to, "r", 100, 0, 100, 40), tc.to+3000)
 		if s.Output != 100 || (tc.want == 0) != (s.LastTPS == nil) || s.LastTPS != nil && *s.LastTPS != tc.want {
 			t.Fatal(tc, s)

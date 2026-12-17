@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const version = "0.2.0"
+const version = "0.2.1"
 
 type obj = map[string]any
 type request struct {
@@ -280,10 +280,11 @@ func format(s Snapshot, zh bool) view {
 		return v
 	}
 	last, h := s.Previous, s.History
+	lastAvg := last.Requests.rate()
 	if last.At > 0 {
 		v.previous.note = time.UnixMilli(last.At).Local().Format("15:04:05") + label("", " 完成")
 		v.previous.values = [metricCount]string{
-			rateText(last.TPS), rateText(last.RequestTPS), rateText(last.Requests.rate()), decodeText(last.DecodeTPS),
+			rateText(last.TPS), rateText(last.RequestTPS), rateText(lastAvg), decodeText(last.DecodeTPS),
 			seconds(last.FirstTokenMS), seconds(last.DurationMS), hitRate(last.CacheInput, last.Cached),
 		}
 		if last.PartialCache {
@@ -320,15 +321,23 @@ func format(s Snapshot, zh bool) view {
 		v.live = true
 		v.mode = label("Live", "实时")
 		v.speed = compactRate(s.LiveTPS)
-		if s.Estimated {
-			v.status = label("3 s average with estimate", "近 3 秒，含预测值")
+		if s.HistoryOnly {
+			v.mode = label("Est.", "预估")
+			v.status = label("Based on prior requests", "仅参考历史请求")
+		} else if s.Estimated {
+			v.status = label("Est. request avg. this turn", "本轮请求均速，含估算")
 		} else {
 			v.speed = strings.TrimPrefix(v.speed, "≈")
-			v.status = label("3 s measured average", "近 3 秒，实测均速")
+			v.status = label("Request avg. this turn", "本轮已完成请求均速")
 		}
 	case s.Generating:
 		v.mode = label("Measuring…", "正在测速")
 		v.status = label("Waiting for a sample", "等待有效速度样本")
+	case lastAvg != nil:
+		v.mode = label("Avg", "均速")
+		v.speed = strings.TrimPrefix(compactRate(*lastAvg), "≈")
+		shownAt = last.At
+		v.status = label("Last turn request avg.", "上轮请求均速，含首字等待")
 	case last.TPS != nil && *last.TPS > 0:
 		v.mode = label("Turn", "上轮")
 		v.speed = strings.TrimPrefix(compactRate(*last.TPS), "≈")

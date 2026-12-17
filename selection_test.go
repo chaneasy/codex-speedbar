@@ -78,12 +78,12 @@ func TestParallelChildAndCopiedHistory(t *testing.T) {
 	_, db := fixture(t, dir)
 	h := record(0, "session_meta", obj{"id": child, "subagent_history_start_ordinal": 4})
 	copied := strings.Replace(usage(200, "inherited", 100, 0, 150, 0), "{", `{"ordinal":2,`, 1)
-	path := put(t, dir, "child", h+copied+start(100)+usage(1100, "child", 500, 450, 60, 0)+usage(1100, "child", 500, 450, 60, 0))
+	path := put(t, dir, "child", h+copied+start(100)+usage(1100, "child", 500, 450, 60, 0)+usage(1100, "child", 500, 450, 60, 0)+toolResult(1200))
 	execute(t, db, "INSERT INTO threads VALUES(?,?)", child, path)
 	execute(t, db, "INSERT INTO thread_spawn_edges VALUES(?,?)", chatA, child)
 	p := &panel{}
 	s := p.poll(dir, at(3000))
-	if s.Input != 1500 || s.Output != 160 || s.Samples != 2 || s.Cached != 1350 || !closeTo(s.LiveTPS, 160.0/3) || s.Estimated || s.LastAt != at(2200).UnixMilli() {
+	if s.Input != 1500 || s.Output != 160 || s.Samples != 2 || s.Cached != 1350 || !closeTo(s.LiveTPS, 100000.0/2199) || s.Estimated || s.LastAt != at(2200).UnixMilli() {
 		t.Fatal(s)
 	}
 	execute(t, db, "DELETE FROM thread_spawn_edges")

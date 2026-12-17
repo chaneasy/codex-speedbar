@@ -1,99 +1,71 @@
 package main
 
-import "slices"
+const (
+	maxRequestMS  = 15 * 60 * 1000
+	historyMS     = 10 * 60 * 1000
+	maxReferences = 10
+	staleMS       = 5 * 60 * 1000
+)
 
-// Agent Speed METRICS sections 3.3, 6.2–6.3. All timestamps here are in milliseconds.
-const windowMS = 3000
-const historyMS = 30 * 60 * 1000
-
-type measurement struct {
-	agent, model       digest
-	start, end, output int64
+// Reference samples belong to the selected thread. Never train on a projected
+// rate, or use a short timestamp interval to predict a much longer request.
+type reference struct {
+	model  digest
+	end    int64
+	sample throughput
 }
 
-func (m measurement) speed() float64 { return 1000 * float64(m.output) / float64(m.end-m.start) }
+func (s *stream) remember(end int64, sample throughput) {
+	if sample.ms < 500 {
+		return
+	}
+	if len(s.recent) == maxReferences {
+		copy(s.recent, s.recent[1:])
+		s.recent = s.recent[:maxReferences-1]
+	}
+	s.recent = append(s.recent, reference{s.model, end, sample})
+}
 
-// Rows are newest first. Weight by duration, never average the individual rates.
-// References never cross the selected conversation's family boundary.
-func estimate(rows []measurement, s *stream, now int64) (float64, bool) {
-	var self, model, all struct {
-		tokens, ms int64
-		count      int
-	}
-	for _, r := range rows {
-		if r.end > now {
-			continue
-		}
-		if r.end < now-historyMS {
-			break
-		}
-		if all.count < 10 {
-			all.tokens += r.output
-			all.ms += r.end - r.start
-			all.count++
-		}
-		if model.count < 10 && s.model != (digest{}) && s.model == r.model {
-			model.tokens += r.output
-			model.ms += r.end - r.start
-			model.count++
-		}
-		if r.agent == s.thread && r.end >= now-600_000 {
-			self.tokens += r.output
-			self.ms += r.end - r.start
-			self.count++
-			if self.count == 3 {
-				break
-			}
+// Estimate only the unsettled request. Its weight grows with elapsed time,
+// capped at one mean reference duration so a stall cannot swamp the turn.
+func (s *stream) projectedRate(now int64) (float64, bool) {
+	var history throughput
+	for _, r := range s.recent {
+		if r.model == s.model && r.end <= s.inFlight && r.end >= now-historyMS {
+			history.add(r.sample)
 		}
 	}
-	if self.ms > 0 {
-		return 1000 * float64(self.tokens) / float64(self.ms), true
+	rate := history.rate()
+	if rate == nil || now <= s.inFlight {
+		return 0, false
 	}
-	if model.ms > 0 {
-		return 1000 * float64(model.tokens) / float64(model.ms), true
-	}
-	if all.ms > 0 {
-		return 1000 * float64(all.tokens) / float64(all.ms), true
-	}
-	return 0, false
+	weight := float64(min(now-s.inFlight, history.ms/history.samples))
+	measured := s.round.requests
+	return (1000*float64(measured.output) + *rate*weight) / (float64(measured.ms) + weight), true
 }
 
 func (a *panel) live(now int64) Snapshot {
 	result := a.Snapshot
-	if result.CatchingUp {
+	root := a.files[a.selected]
+	if result.CatchingUp || root == nil {
 		return result
 	}
-	a.recent = slices.DeleteFunc(a.recent, func(r measurement) bool { return r.end < now-historyMS })
-	slices.SortStableFunc(a.recent, func(x, y measurement) int {
-		if x.end > y.end {
-			return -1
-		}
-		if x.end < y.end {
-			return 1
-		}
-		return 0
-	})
-	left := now - windowMS
-	var measured, predicted float64
-	for _, r := range a.recent {
-		if r.end <= left {
-			break
-		}
-		overlap := max(int64(0), min(now, r.end)-max(left, r.start))
-		measured += r.speed() * float64(overlap) / windowMS
+	s := &root.stream
+	if now-s.lastLine > staleMS {
+		return result
 	}
-	for _, c := range a.files {
-		s := &c.stream
-		if s.inFlight == 0 || now-s.lastLine > 300_000 || s.inFlight > now {
-			continue
-		}
+	if s.inFlight > 0 && s.inFlight <= now && now-s.inFlight <= maxRequestMS {
 		result.Generating = true
-		if speed, ok := estimate(a.recent, s, now); ok {
-			overlap := max(int64(0), now-max(left, s.inFlight, s.lastEnd))
-			predicted += speed * float64(overlap) / windowMS
+		if rate, ok := s.projectedRate(now); ok {
+			result.LiveTPS, result.Estimated = rate, true
+			result.HistoryOnly = s.round.requests.samples == 0
+			return result
 		}
 	}
-	result.LiveTPS = measured + predicted
-	result.Estimated = predicted > 0
+	// During tools, hold the measured request average without adding idle time.
+	// endTurn publishes these same sums and clears the open round atomically.
+	if rate := s.round.requests.rate(); rate != nil {
+		result.LiveTPS = *rate
+	}
 	return result
 }

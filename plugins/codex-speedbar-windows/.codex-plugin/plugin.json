@@ -1,6 +1,6 @@
 {
   "name": "codex-speedbar-windows",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A floating readout for live speed, tokens and cache hits for the selected local chat in Codex Desktop on Windows x64.",
   "mcpServers": "./.mcp.json",
   "interface": {

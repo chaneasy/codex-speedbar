@@ -164,18 +164,20 @@ const stages = [...board.querySelectorAll('.stage')];
 let english = false, interactive = false;
 const t = (cn,en) => english ? en : cn;
 const states = {
-  estimate:['实时 · 含预测','实时','Live','≈52.3','近 3 秒，含预测值','3 s average with estimate','≈ 表示含预测。预测仅用于实时速度，不计入 Token 用量。'],
-  live:['实时 · 实测','实时','Live','52.3','近 3 秒，实测均速','3 s measured average','三条短线只表示正在采样。高度与速度无关。'],
-  turn:['上轮 · 回复完成','上轮','Turn','10.5','含等待和工具耗时','Includes waiting and tools','实时窗口结束后优先显示上轮均速。缓存命中率仍按整个会话计算。'],
+  estimate:['实时 · 含预测','实时','Live','≈52.3','本轮请求均速，含估算','Est. request avg. this turn','≈ 表示含预测。预测仅用于实时速度，不计入 Token 用量。'],
+  live:['实时 · 实测','实时','Live','52.3','本轮已完成请求均速','Request avg. this turn','三条短线只表示正在采样。高度与速度无关。'],
+  history:['预估 · 仅历史','预估','Est.','≈52.3','仅参考历史请求','Based on prior requests','本轮尚无实测，估算只取主会话同模型的近期请求。'],
+  average:['均速 · 回复完成','均速','Avg','34.8','上轮请求均速，含首字等待','Last turn request avg.','结束后顶栏与上一轮的请求均速一致。'],
+  turn:['上轮 · 问答均速回退','上轮','Turn','10.5','含等待和工具耗时','Includes waiting and tools','缺少请求计时时回退到问答均速。缓存命中率仍按整个会话计算。'],
   last:['最近 · 请求回退','最近','Last','48.6','最近请求，含首字等待','Last request incl. first wait','缺少有效的上轮均速时，才使用最近一次有效请求的速度。'],
   measuring:['正在测速','正在测速','Measuring…','','等待有效速度样本','Waiting for a sample','首个请求还没有可用样本。没有读数时隐藏速度和单位。'],
   waiting:['等待测速','等待测速','Waiting','','等待回复完成','Waiting for a reply','尚未完成问答。真实计数为零时显示 0，未获得的数据用长横线。'],
   timing:['等待有效计时','等待测速','Waiting','','等待可用的计时数据','Waiting for valid timing','有用量记录，但计时不完整。仅展示可计算的指标。'],
   thread:['等待会话','等待会话','No thread','','等待识别本地会话','Select a local chat','当前页面没有本地会话，清空前一会话的读数。'],
   loading:['正在补算','正在补算','Loading…','','正在补算…','Catching up…','回到会话时先隐藏顶栏读数，详情可保留本会话已核实的记录。'],
-  partial:['部分缓存数据缺失','上轮','Turn','10.5','部分缓存数据缺失','Incomplete cache data','仅使用缓存信息完整的请求计算命中率。'],
+  partial:['部分缓存数据缺失','均速','Avg','34.8','部分缓存数据缺失','Incomplete cache data','仅使用缓存信息完整的请求计算命中率。'],
   error:['数据暂不可用','暂不可用','Unavailable','','数据暂不可用','Data unavailable','读取失败时停止动标，保留分组与占位，避免误读为零。'],
-  wide:['边界 · 长数字','实时','Live','≈999.9','近 3 秒，含预测值','3 s average with estimate','检查长速度、100.0% 和大额 Token 同时出现时的对齐。']
+  wide:['边界 · 长数字','实时','Live','≈999.9','本轮请求均速，含估算','Est. request avg. this turn','检查长速度、100.0% 和大额 Token 同时出现时的对齐。']
 };
 for (const [key, item] of Object.entries(states)) state.add(new Option(item[0],key));
 const dash = '—';
@@ -206,9 +208,9 @@ function specimen(key,compact) {
   const hit = key==='loading'?dash:cache;
   const mode = t(zh,en);
   const warning = ['partial','error'].includes(key);
-  const when = empty || fresh ? '' : ['turn','partial','last'].includes(key)?'10:24:36':'10:24:39';
+  const when = empty || fresh ? '' : ['average','turn','partial','last'].includes(key)?'10:24:36':'10:24:39';
   const note = empty?'':fresh?t('暂无已完成问答','No completed turn'):t('10:24:36 完成','10:24:36');
-  const previous = empty || fresh ? [] : [key==='last'?null:'10.5','48.6','34.8 tok/s','≈62.4 tok/s','2.15 s',key==='last'?null:'20.00 s',wide?'100.0%':'90.8%','10K','210','10.21K'];
+  const previous = empty || fresh ? [] : [key==='last'?null:'10.5',key==='turn'?null:'48.6',['turn','last'].includes(key)?null:'34.8 tok/s',['turn','last'].includes(key)?null:'≈62.4 tok/s','2.15 s',key==='last'?null:'20.00 s',wide?'100.0%':'90.8%','10K','210','10.21K'];
   let session = ['28.9','12','39.6 tok/s','≈60.6 tok/s','1.51 s','835.60 s',cache,'1.25M','24.15K','1.27M'];
   if (empty) session=[];
   if (fresh) session=[null,'0',null,null,null,null,cache,'0','0','0'];
@@ -277,7 +279,7 @@ function bindMeter(meter) {
 const defaultGuide=$('#guide').textContent;
 function render() {
   board.classList.toggle('interactive',interactive);
-  document.body.classList.toggle('sampling',['estimate','live','wide'].includes(state.value));
+  document.body.classList.toggle('sampling',['estimate','history','live','wide'].includes(state.value));
   $('#explain').textContent=states[state.value][6];
   $('#guide').textContent=interactive?'悬停或轻触展开，拖动调整位置，双击复位。键盘聚焦后按回车切换。':defaultGuide;
   for(const stage of stages) {

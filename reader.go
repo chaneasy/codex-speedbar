@@ -28,8 +28,6 @@ type panel struct {
 	selected digest
 	files    map[digest]*cursor
 	seen     map[digest]struct{}
-	recent   []measurement
-	keepFrom int64
 }
 
 func (a *panel) reset(id digest) {
@@ -211,7 +209,6 @@ func (a *panel) read(home string, logs []logFile, now time.Time) Snapshot {
 		a.reset(selected)
 	}
 	budget := int64(scanBudget)
-	a.keepFrom = now.UnixMilli() - historyMS
 	a.CatchingUp = false
 	missingChild := false
 	for i, log := range logs {

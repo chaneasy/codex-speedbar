@@ -18,7 +18,7 @@ func TestRequestAndTurnAreIndependent(t *testing.T) {
 	second := turnUsage(9900, "r2", 60, 100)
 	data := start(1) + record(1000, "response_item", obj{"type": "function_call"}) + first + first + toolResult(9100) + item("AgentMessage", 9850, 9850) + second + first + finish(10001, 10000, 600)
 	v := format(single(t, data, 14000), false)
-	if v.mode != "Turn" || v.speed != "10.0" || v.previous.values[1] != "75.0 tok/s" || v.previous.values[0] != "10.0 tok/s" || v.session.tokens[1] != "100" || v.previous.values[4] != "0.60 s" {
+	if v.mode != "Avg" || v.speed != "55.3" || v.speed+" tok/s" != v.previous.values[2] || v.previous.values[1] != "75.0 tok/s" || v.previous.values[0] != "10.0 tok/s" || v.session.tokens[1] != "100" || v.previous.values[4] != "0.60 s" {
 		t.Fatal(v)
 	}
 }

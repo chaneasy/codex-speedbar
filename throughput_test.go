@@ -61,7 +61,7 @@ func TestRetryBoundariesAndExcludedSamples(t *testing.T) {
 	}
 	data := start(1000) + usage(5000, "zero", 50, 0, 0, 0) + usage(5000, "instant", 50, 0, 10, 0) + usage(5100, "fast", 100, 0, 15, 0) + finish(6000, 5000, 500)
 	v := format(single(t, data, 9000), false)
-	if v.previous.values[1] != "30.0 tok/s" || v.previous.values[2] != "150.0 tok/s" || v.previous.tokens[1] != "25" {
+	if v.previous.values[1] != "150.0 tok/s" || v.previous.values[2] != "150.0 tok/s" || v.previous.tokens[1] != "25" {
 		t.Fatal(v)
 	}
 }
