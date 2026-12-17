@@ -4,11 +4,11 @@ import { spawn, execFileSync } from "node:child_process";
 import {
   mkdtempSync,
   mkdirSync,
-  rmSync,
   writeFileSync,
   realpathSync,
   readFileSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -189,5 +189,7 @@ try {
       clearTimeout(timer);
     }
   }
-  rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
+  // Windows can keep the host's working directory open until its helpers exit.
+  // Yield between attempts so handles inherited by subprocesses can close.
+  await rm(cwd, { recursive: true, force: true, maxRetries: 12, retryDelay: 300 });
 }
