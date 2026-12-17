@@ -1,0 +1,7 @@
+/dist/
+/codex-speedbar
+/codex-speedbar.exe
+*.test
+.DS_Store
+
+/.host/

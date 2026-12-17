@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "speedbar": {
+      "type": "stdio",
+      "cwd": ".",
+      "env_vars": ["CODEX_HOME"],
+      "command": "./bin/speedbar"
+    }
+  }
+}

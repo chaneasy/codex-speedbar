@@ -1,0 +1,12 @@
+{
+  "name": "codex-speedbar",
+  "version": "0.1.0-preview.1",
+  "description": "View the latest completed generation rate, token usage and cache hits in the Codex sidebar.",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Codex Speedbar",
+    "shortDescription": "Local response speed and token usage in your sidebar.",
+    "category": "Productivity",
+    "brandColor": "#5146D9"
+  }
+}
