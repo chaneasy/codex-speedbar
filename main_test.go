@@ -71,6 +71,17 @@ func TestLabels(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+func TestCompactRate(t *testing.T) {
+	for rate, want := range map[float64]string{
+		0.02: "<0.1", 48.6: "≈48.6", 999.9: "≈999.9", 999.99: "≈1.0k",
+		1234: "≈1.2k", 47400: "≈47.4k", 154000: "≈154k", 999999: "≈1.0M",
+	} {
+		v := format(Snapshot{LastTPS: &rate, LastAt: 1}, true)
+		if v.speed != want {
+			t.Errorf("%v: got %q, want %q", rate, v.speed, want)
+		}
+	}
+}
 func TestNoEmptyConnectionStart(t *testing.T) {
 	var out bytes.Buffer
 	serve(strings.NewReader(""), &out, func() { t.Fatal("must not start on probe") })

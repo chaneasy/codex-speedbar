@@ -4,7 +4,7 @@
 
 Codex Speedbar adds a small floating meter to the active Codex Desktop window. See the average speed of the last completed response and the input cache hit rate at a glance. Hover for the completion time and token totals across local chats.
 
-**Preview · `0.1.0-preview.2`** — The meter checks for new data every three seconds while visible. The speed changes only after a response finishes and has usable timing data. Live streaming speed is unavailable.
+**Preview · `0.1.0-preview.3`** — The meter checks for new data every three seconds while visible. The speed changes only after a response finishes and has usable timing data. Live streaming speed is unavailable.
 
 <p align="center">
   <img src="docs/images/speedbar-en.png" width="258" alt="Expanded Speedbar showing an estimated 48.6 tokens per second and a 94.2% cache hit rate">
@@ -57,6 +57,7 @@ The window determines **where** the meter appears. Another chat can supply the l
 | --- | --- |
 | No meter | Run `codex plugin list --marketplace speedbar --json`. Check that the matching plugin is installed and enabled. Open a new local chat or restart Codex Desktop if the plugin list has not refreshed. |
 | The speed stays unchanged | Hover to check the sample time. Try a fresh text-only reply after the meter appears. Tool-heavy responses and missing timing records may update usage without changing the speed. |
+| No usable timing | If a reasoning or text item starts and ends at the same millisecond, Speedbar counts its usage but skips that speed sample. You’ll see the prior valid estimate or a dash. A reading of `1.2k` means 1,200 tokens per second. |
 | Partial usage or missing data | Check that the desktop app and plugin use the same local `CODEX_HOME`. Older log formats, compressed files and individual records over 8 MiB can leave gaps. |
 | The meter follows the wrong window | Bring the intended window forward and close overlapping dialogs. The Windows build matches the foreground executable name. |
 

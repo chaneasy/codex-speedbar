@@ -48,6 +48,7 @@ type Snapshot struct {
 	CacheUnknown bool     `json:"cacheUnknown,omitempty"`
 	LastTPS      *float64 `json:"lastTps"`
 	LastAt       int64    `json:"lastAt,omitempty"`
+	UntimedAt    int64    `json:"untimedAt,omitempty"`
 	Partial      bool     `json:"partial,omitempty"`
 	Boundary     bool     `json:"boundary,omitempty"`
 	Unavailable  bool     `json:"unavailable,omitempty"`
@@ -66,9 +67,9 @@ func newPanel(t time.Time) *panel {
 }
 
 type window struct {
-	start, end, messageEnd int64
-	reasoning, invalid     bool
-	pending, completed     map[digest]bool
+	start, end, messageEnd      int64
+	reasoning, invalid, untimed bool
+	pending, completed          map[digest]bool
 }
 type stream struct {
 	thread, turn digest
@@ -117,6 +118,11 @@ func (w *window) observe(e event) {
 	if p.End < p.Start || p.End > e.Time.UnixMilli()+1000 {
 		w.invalid = true
 		return
+	}
+	// Some clients flush completed items with identical start and end
+	// timestamps. The gap between those events is not generation time.
+	if p.End == p.Start {
+		w.untimed = true
 	}
 	w.end = max(w.end, p.End)
 	if p.Item.Type == "Reasoning" {
@@ -221,6 +227,12 @@ func (s *stream) ingest(b []byte, a *panel) {
 		a.CacheUnknown = true
 	}
 	// A text window cannot be used to time a tool call or unfinished output.
+	if w.untimed {
+		if !w.invalid && w.messageEnd > 0 && *c.Output > 0 {
+			a.UntimedAt = max(a.UntimedAt, w.messageEnd)
+		}
+		return
+	}
 	if w.invalid || len(w.pending) > 0 || w.start == 0 || w.end <= w.start || w.end != w.messageEnd || *c.Output == 0 || w.end <= a.LastAt || w.end > at+1000 {
 		return
 	}

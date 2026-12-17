@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0-preview.2"
+const version = "0.1.0-preview.3"
 
 type obj = map[string]any
 type request struct {
@@ -95,6 +95,26 @@ func serve(in io.Reader, out io.Writer, start func()) {
 // always distinguish completed responses from live generation.
 type view struct{ speed, cache, when, input, output, total, status string }
 
+// Keep the compact meter within six glyphs on both desktop platforms.
+func compactRate(rate float64) string {
+	if rate < 0.05 {
+		return "<0.1"
+	}
+	if rate < 999.95 {
+		return fmt.Sprintf("≈%.1f", rate)
+	}
+	for _, unit := range "kMGTP" {
+		rate /= 1000
+		if rate < 99.95 {
+			return fmt.Sprintf("≈%.1f%c", rate, unit)
+		}
+		if rate < 999.5 {
+			return fmt.Sprintf("≈%.0f%c", rate, unit)
+		}
+	}
+	return "—"
+}
+
 func format(s Snapshot, zh bool) view {
 	label := func(en, cn string) string {
 		if zh {
@@ -104,10 +124,7 @@ func format(s Snapshot, zh bool) view {
 	}
 	v := view{speed: "—", cache: "—", when: "—", status: label("After completion", "仅完成后更新")}
 	if s.LastTPS != nil && s.LastAt > 0 {
-		v.speed = fmt.Sprintf("≈%.1f", *s.LastTPS)
-		if *s.LastTPS < 0.05 {
-			v.speed = "<0.1"
-		}
+		v.speed = compactRate(*s.LastTPS)
 		v.when = time.UnixMilli(s.LastAt).Local().Format("15:04:05")
 	}
 	if s.Input > 0 && !s.CacheUnknown {
@@ -129,6 +146,11 @@ func format(s Snapshot, zh bool) view {
 		v.status = label("Catching up…", "正在补算…")
 	case s.Partial || s.CacheUnknown:
 		v.status = label("Partial usage", "部分用量不可用")
+	case s.UntimedAt > s.LastAt:
+		v.status = label("No usable timing", "本次计时不足")
+		if s.LastTPS != nil {
+			v.status = label("No timing · showing prior speed", "本次计时不足，保留上次均速")
+		}
 	case s.Boundary:
 		v.status = label("Partial first reply skipped", "已排除跨界用量")
 	case s.LastTPS == nil:

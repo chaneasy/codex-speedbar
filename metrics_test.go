@@ -97,6 +97,41 @@ func TestOnlyCompleteReliableWindows(t *testing.T) {
 		})
 	}
 }
+func TestZeroDurationItemsAreNotAClock(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		reasonEnd, messageEnd int
+	}{
+		{"two instant events five milliseconds apart", 100, 105},
+		{"instant reasoning", 100, 1105},
+		{"instant message", 104, 105},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			put(t, dir, "a", meta("a", "user")+start(1)+
+				item("Reasoning", 100, tc.reasonEnd)+item("AgentMessage", 105, tc.messageEnd)+usage(1200, "bad", 1000, 990, 200, 40))
+			a := newPanel(epoch)
+			s := a.poll(dir, at(1300))
+			if s.LastTPS != nil || s.LastAt != 0 || s.Input != 1000 || s.Cached != 990 || s.Output != 200 || s.Samples != 1 {
+				t.Fatalf("invalid timing should affect speed only: %+v", s)
+			}
+			if v := format(s, true); v.speed != "—" || v.status != "本次计时不足" {
+				t.Fatal(v)
+			}
+			put(t, dir, "a", item("AgentMessage", 1500, 2500)+usage(2600, "good", 50, 10, 35, 0))
+			s = a.poll(dir, at(2700))
+			if s.LastTPS == nil || *s.LastTPS != 35 || format(s, false).status != "After completion" {
+				t.Fatal(s)
+			}
+			put(t, dir, "a", item("AgentMessage", 3000, 3000)+usage(3050, "again", 50, 0, 10, 0))
+			s = a.poll(dir, at(3200))
+			if s.LastTPS == nil || *s.LastTPS != 35 || s.LastAt != at(2500).UnixMilli() || s.Output != 245 || format(s, true).status != "本次计时不足，保留上次均速" {
+				t.Fatal(s)
+			}
+		})
+	}
+}
+
 func TestPanelBoundaryAndResume(t *testing.T) {
 	dir := t.TempDir()
 	put(t, dir, "a", mainSample())
