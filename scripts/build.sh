@@ -21,3 +21,19 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldfl
 CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags='-s -w -buildid= -H=windowsgui' -o "$arm" .
 shasum -a 256 "$mac" "$win" "$arm" > SHA256SUMS.txt
 shasum -a 256 -c SHA256SUMS.txt
+
+# Each platform can be installed independently from its own plugin directory.
+{
+  printf 'Go\n\n'
+  cat "$(go env GOROOT)/LICENSE"
+  go list -deps -f '{{if and .Module (not .Module.Main)}}{{.Module.Path}} {{.Module.Version}} {{.Module.Dir}}{{end}}' . |
+    LC_ALL=C sort -u | while read -r module version dir; do
+      for license in "$dir"/LICENSE*; do
+        printf '\n%s %s (%s)\n\n' "$module" "$version" "$(basename "$license")"
+        cat "$license"
+      done
+    done
+} | sed 's/[[:space:]]*$//' > "$work/notices"
+for binary in "$mac" "$win" "$arm"; do
+  install -m 644 "$work/notices" "$(dirname "$(dirname "$binary")")/THIRD_PARTY_NOTICES.txt"
+done

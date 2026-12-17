@@ -14,309 +14,309 @@ type digest [32]byte
 func key(s string) digest { return sha256.Sum256([]byte(s)) }
 
 type counts struct {
-	Input  *int64 `json:"input_tokens"`
-	Output *int64 `json:"output_tokens"`
-	Cached *int64 `json:"cached_input_tokens"`
-	Reason *int64 `json:"reasoning_output_tokens"`
+	Input   *int64 `json:"input_tokens"`
+	Output  *int64 `json:"output_tokens"`
+	Cached  *int64 `json:"cached_input_tokens"`
+	Reason  *int64 `json:"reasoning_output_tokens"`
+	Written *int64 `json:"cache_write_input_tokens"`
+	Total   *int64 `json:"total_tokens"`
 }
 
-// Only decode these fields. Other fields may include chat text or tool output.
+// Do not decode chat text, tool arguments or tool output.
 type event struct {
-	Time time.Time `json:"timestamp"`
-	Type string    `json:"type"`
-	P    struct {
-		Type     string `json:"type"`
-		Thread   string `json:"thread_id"`
-		Turn     string `json:"turn_id"`
-		Response string `json:"response_id"`
-		Start    int64  `json:"started_at_ms"`
-		End      int64  `json:"completed_at_ms"`
-		Item     struct {
-			Type string `json:"type"`
-			ID   string `json:"id"`
-		} `json:"item"`
+	Time    time.Time `json:"timestamp"`
+	Ordinal *int64    `json:"ordinal"`
+	Type    string    `json:"type"`
+	P       struct {
+		Type      string `json:"type"`
+		Role      string `json:"role"`
+		Recipient string `json:"recipient"`
+		Model     string `json:"model"`
+		Thread    string `json:"thread_id"`
+		Turn      string `json:"turn_id"`
+		Response  string `json:"response_id"`
 		Usage     counts `json:"usage"`
-		TurnUsage struct {
-			Output *int64 `json:"output_tokens"`
-		} `json:"turn_token_usage"`
+		Info      *struct {
+			Total *counts `json:"total_token_usage"`
+			Last  *counts `json:"last_token_usage"`
+		} `json:"info"`
+		TurnUsage  counts `json:"turn_token_usage"`
 		Duration   *int64 `json:"duration_ms"`
 		FirstToken *int64 `json:"time_to_first_token_ms"`
 	} `json:"payload"`
 }
 
 type Snapshot struct {
-	Since        int64    `json:"since"`
-	Input        int64    `json:"input"`
-	Output       int64    `json:"output"`
-	Cached       int64    `json:"cached"`
-	Samples      int      `json:"samples"`
-	CacheUnknown bool     `json:"cacheUnknown,omitempty"`
-	LastTPS      *float64 `json:"lastTps"`
-	LastAt       int64    `json:"lastAt,omitempty"`
-	TurnTPS      *float64 `json:"turnTps,omitempty"`
-	DurationMS   *int64   `json:"durationMs,omitempty"`
-	FirstTokenMS *int64   `json:"firstTokenMs,omitempty"`
-	observedAt   int64
-	Partial      bool   `json:"partial,omitempty"`
-	Boundary     bool   `json:"boundary,omitempty"`
-	Unavailable  bool   `json:"unavailable,omitempty"`
-	CatchingUp   bool   `json:"catchingUp,omitempty"`
-	Mode         string `json:"mode"`
-}
-type panel struct {
-	Snapshot
-	files   map[digest]*cursor
-	seen    map[digest]struct{}
-	touched time.Time
+	Input, Output, Cached                         int64
+	Samples                                       int
+	CacheUnknown                                  bool
+	LiveTPS                                       float64
+	Estimated, Generating                         bool
+	LastTPS                                       *float64
+	LastAt                                        int64
+	Previous                                      completedTurn
+	History                                       turnHistory
+	Partial, Unavailable, CatchingUp, NoSelection bool
 }
 
-func newPanel(t time.Time) *panel {
-	return &panel{Snapshot: Snapshot{Since: t.UnixMilli(), Mode: "completed"}, files: make(map[digest]*cursor), seen: make(map[digest]struct{}), touched: t}
-}
-
-type window struct {
-	start, end, messageEnd      int64
-	reasoning, invalid, untimed bool
-	pending, completed          map[digest]bool
-}
 type stream struct {
-	thread, turn digest
-	eligible     bool
-	round        roundTotals
-	window       window
-	modern       bool
-	legacyAt     int64
+	thread, model                        digest
+	created, firstOrdinal                int64
+	agentPath                            string
+	root, modern                         bool
+	previous                             *counts
+	round                                roundTotals
+	pending, inFlight, lastLine, lastEnd int64
+	streaming                            bool
 }
 
-// One turn can include several model responses and tool calls. Keep the
-// per-turn sum separate from both global usage and the final response rate.
+// The current round is mutable. Publish the previous round only at task_complete.
+// Snapshots cross the UI goroutine boundary, so published data is immutable.
 type roundTotals struct {
-	startedAt  int64
-	incomplete bool
-	output     int64
-	reported   *int64
-	generation *float64
-	lastAt     int64
+	id                                string
+	started, incomplete, cacheUnknown bool
+	input, output, cached             int64
+	reported                          counts
+	requestTPS                        *float64
 }
 
-// A complete turn count can time a turn already in progress at startup.
-// It must never be added to the meter's independent since-start counters.
-func (r roundTotals) turnOutput() int64 {
-	if r.reported != nil {
-		if validCount(r.reported) && *r.reported >= r.output {
-			return *r.reported
+type completedTurn struct {
+	At                       int64
+	Input, Output, Cached    *int64
+	TPS, RequestTPS          *float64
+	DurationMS, FirstTokenMS *int64
+}
+
+type turnHistory struct {
+	Completed, Latencies               int64
+	TimedOutput, TimedMS, FirstTokenMS int64
+}
+
+func (r roundTotals) count(reported *int64, observed int64) *int64 {
+	if reported != nil {
+		if validCount(reported) && *reported >= observed {
+			return reported
 		}
-		return 0
+		return nil
 	}
-	if r.startedAt == 0 || r.incomplete {
-		return 0
+	if r.started && !r.incomplete {
+		return &observed
 	}
-	return r.output
+	return nil
 }
 
-func (a *panel) publish(at int64, r roundTotals, duration, first *int64) {
-	if at < a.observedAt {
+func (s *stream) endTurn(a *panel, e event) {
+	p, r := e.P, s.round
+	s.round = roundTotals{}
+	s.pending, s.inFlight, s.streaming = 0, 0, false
+	if !s.root || p.Type != "task_complete" || r.output == 0 {
 		return
 	}
-	// Replace all timing fields together, including absent ones. Different
-	// sessions may be read in any order.
-	a.observedAt = at
-	a.LastTPS, a.LastAt = r.generation, r.lastAt
-	a.TurnTPS, a.DurationMS, a.FirstTokenMS = nil, nil, nil
-	if duration != nil && *duration > 0 {
-		a.DurationMS = duration
-		if output := r.turnOutput(); output > 0 {
-			rate := float64(output) * 1000 / float64(*duration)
-			a.TurnTPS = &rate
+	last := completedTurn{
+		At: e.Time.UnixMilli(), RequestTPS: r.requestTPS,
+		Input: r.count(r.reported.Input, r.input), Output: r.count(r.reported.Output, r.output),
+	}
+	if !r.cacheUnknown || r.reported.Cached != nil {
+		last.Cached = r.count(r.reported.Cached, r.cached)
+	}
+	if last.Cached != nil && (last.Input == nil || *last.Cached > *last.Input) {
+		last.Cached = nil
+	}
+	a.History.Completed++
+	if p.Duration != nil && *p.Duration > 0 {
+		last.DurationMS = p.Duration
+		if last.Output != nil {
+			rate := float64(*last.Output) * 1000 / float64(*p.Duration)
+			last.TPS = &rate
+			// Match numerator and denominator. Never divide live or child output
+			// by the duration of completed main-thread turns.
+			a.History.TimedOutput += *last.Output
+			a.History.TimedMS += *p.Duration
 			if a.LastTPS == nil {
-				a.LastAt = at
+				a.LastAt = last.At
 			}
 		}
 	}
-	if first != nil && *first >= 0 && (a.DurationMS == nil || *first <= *a.DurationMS) {
-		a.FirstTokenMS = first
+	if p.FirstToken != nil && *p.FirstToken >= 0 && (last.DurationMS == nil || *p.FirstToken <= *last.DurationMS) {
+		last.FirstTokenMS = p.FirstToken
+		a.History.FirstTokenMS += *p.FirstToken
+		a.History.Latencies++
 	}
+	a.Previous = last
 }
 
-func (w *window) observe(e event) {
-	p := e.P
-	if p.Item.Type != "Reasoning" && p.Item.Type != "AgentMessage" {
-		if w.start != 0 && p.Item.Type != "UserMessage" {
-			w.invalid = true
-		}
-		return
-	}
-	if p.Start <= 0 || len(p.Item.ID) > 512 {
-		w.invalid = true
-		return
-	}
-	if w.completed == nil {
-		w.completed = map[digest]bool{}
-		w.pending = map[digest]bool{}
-	}
-	if len(w.completed)+len(w.pending) >= 256 {
-		w.invalid = true
-		return
-	}
-	id := key(p.Item.Type + "/" + p.Item.ID + "/" + strconv.FormatInt(p.Start, 10))
-	if w.completed[id] {
-		return
-	}
-	if w.messageEnd > 0 && p.Start >= w.messageEnd {
-		w.invalid = true
-	}
-	if w.start == 0 || p.Start < w.start {
-		w.start = p.Start
-	}
-	if p.Type == "item_started" {
-		w.pending[id] = true
-		return
-	}
-	delete(w.pending, id)
-	w.completed[id] = true
-	if p.End < p.Start || p.End > e.Time.UnixMilli()+1000 {
-		w.invalid = true
-		return
-	}
-	// Some clients flush completed items with identical start and end
-	// timestamps. The gap between those events is not generation time.
-	if p.End == p.Start {
-		w.untimed = true
-	}
-	w.end = max(w.end, p.End)
-	if p.Item.Type == "Reasoning" {
-		w.reasoning = true
-	} else {
-		w.messageEnd = max(w.messageEnd, p.End)
-	}
+func (s *stream) gap(a *panel) {
+	a.Partial = true
+	s.round.incomplete = true
+	s.round.reported = counts{}
+	s.round.requestTPS = nil
+	s.pending, s.inFlight, s.streaming = 0, 0, false
 }
 
 func (s *stream) ingest(b []byte, a *panel) {
 	var e event
-	if err := json.Unmarshal(b, &e); err != nil || e.Time.IsZero() {
-		s.window.invalid = true
-		s.round.incomplete = true
-		a.Partial = true
+	if json.Unmarshal(b, &e) != nil || e.Time.IsZero() {
+		s.gap(a)
 		return
 	}
-	at := e.Time.UnixMilli()
-	if at < a.Since {
+	at, p := e.Time.UnixMilli(), e.P
+	if at < s.created-2000 || (e.Ordinal != nil && *e.Ordinal < s.firstOrdinal) || (p.Thread != "" && key(strings.ToLower(p.Thread)) != s.thread) {
 		return
 	}
-	p := e.P
-	if p.Thread != "" && key(strings.ToLower(p.Thread)) != s.thread {
-		return
-	} // copied history
-	if e.Type == "event_msg" && p.Type == "task_started" {
-		if p.Turn != "" && (key(p.Turn) != s.turn || at != s.round.startedAt) {
-			s.turn = key(p.Turn)
-			s.eligible = true
-			s.round = roundTotals{startedAt: at}
-			s.window = window{}
+	s.lastLine = at
+	switch e.Type {
+	case "turn_context":
+		if p.Model != "" {
+			s.model = key(p.Model)
 		}
-		return
-	}
-	if e.Type == "turn_context" {
-		return
-	}
-	if p.Turn != "" && key(p.Turn) != s.turn {
-		if s.turn != (digest{}) {
-			if e.Type == "token_usage_record" {
-				a.Partial = true
+	case "response_item":
+		switch {
+		case strings.HasSuffix(p.Type, "_output"), p.Type == "message" && (p.Role == "user" || p.Role == "developer" || p.Role == "system"):
+			s.input(at)
+		case p.Type == "agent_message" && p.Recipient == s.agentPath && !s.streaming:
+			s.pending = at
+		case p.Type == "reasoning", strings.HasSuffix(p.Type, "_call"), p.Type == "message" && p.Role == "assistant":
+			s.streaming = true
+			s.inFlight = s.pending
+			if s.inFlight == 0 {
+				s.inFlight = at
 			}
-			return
 		}
-		s.turn = key(p.Turn)
-	}
-	if e.Type == "event_msg" {
+	case "event_msg":
 		switch p.Type {
-		case "item_started", "item_completed":
-			s.window.observe(e)
-		case "turn_aborted", "task_complete":
-			if p.Turn == "" {
+		case "task_started":
+			if !s.round.started || p.Turn != s.round.id {
+				s.round = roundTotals{id: p.Turn, started: true}
+				s.streaming = false
+			}
+			s.input(at)
+		case "user_message":
+			s.input(at)
+		case "task_complete", "turn_aborted":
+			if p.Turn == "" || s.round.id == "" || p.Turn == s.round.id {
+				s.endTurn(a, e)
+			}
+		case "token_count":
+			if s.modern {
+				if s.streaming {
+					s.pending, s.inFlight, s.streaming = at, 0, false
+				}
 				return
 			}
-			if p.Type == "task_complete" && (s.round.output > 0 || s.round.turnOutput() > 0) {
-				a.publish(at, s.round, p.Duration, p.FirstToken)
-			}
-			s.round = roundTotals{}
-			s.window = window{}
-			s.eligible = false
-			s.turn = digest{}
-		case "token_count":
-			if !s.modern {
-				s.legacyAt = at
+			if p.Info != nil {
+				s.legacy(a, e)
 			}
 		}
-		return
-	}
-	if e.Type == "response_item" {
-		switch p.Type {
-		case "function_call", "custom_tool_call", "web_search_call", "local_shell_call", "image_generation_call", "computer_call":
-			s.window.invalid = true
+	case "token_usage_record":
+		s.modern = true
+		if len(p.Response) > 512 {
+			s.gap(a)
+			return
 		}
+		id := key(p.Response)
+		if p.Response == "" {
+			id = s.usageKey("modern", at)
+		}
+		s.record(a, e, id, p.Usage)
+	}
+}
+
+func (s *stream) input(at int64) {
+	if !s.streaming {
+		s.pending, s.inFlight = at, at
+	}
+}
+func (s *stream) usageKey(kind string, n int64) digest {
+	return key(kind + string(s.thread[:]) + strconv.FormatInt(n, 10))
+}
+func validCount(v *int64) bool { return v != nil && *v >= 0 && *v <= 1_000_000_000_000 }
+
+func (s *stream) legacy(a *panel, e event) {
+	total, last := e.P.Info.Total, e.P.Info.Last
+	if total == nil || !validCount(total.Total) {
+		s.gap(a)
 		return
 	}
-	if e.Type != "token_usage_record" {
+	c := last
+	if prev := s.previous; prev != nil {
+		if *total.Total == *prev.Total {
+			return
+		}
+		reset := *total.Total < *prev.Total
+		diff := func(v, old *int64) *int64 {
+			if !validCount(v) || !validCount(old) {
+				return nil
+			}
+			d := *v - *old
+			if d < 0 {
+				reset = true
+			}
+			return &d
+		}
+		delta := counts{Input: diff(total.Input, prev.Input), Output: diff(total.Output, prev.Output), Cached: diff(total.Cached, prev.Cached)}
+		diff(total.Reason, prev.Reason)
+		diff(total.Written, prev.Written)
+		if !reset && delta.Input != nil && delta.Output != nil {
+			c = &delta
+		}
+	} else if last == nil {
+		c = total
+	}
+	s.previous = total
+	if c == nil {
+		s.gap(a)
 		return
 	}
-	s.modern = true
-	if len(p.Response) == 0 || len(p.Response) > 512 || p.Turn == "" {
-		s.window = window{}
-		s.round.incomplete = true
-		s.round.reported = nil
-		s.round.generation = nil
-		s.round.lastAt = 0
-		a.Partial = true
+	s.record(a, e, s.usageKey("legacy", *total.Total), *c)
+}
+
+func (s *stream) record(a *panel, e event, id digest, c counts) {
+	if _, ok := a.seen[id]; ok {
 		return
 	}
-	id := key(p.Response)
-	if _, exists := a.seen[id]; exists {
+	if !validCount(c.Input) || !validCount(c.Output) {
+		s.gap(a)
 		return
 	}
 	a.seen[id] = struct{}{}
-	// An untimed final response must not inherit an earlier generation rate.
-	s.round.generation, s.round.lastAt, s.round.reported = nil, 0, nil
-	w := s.window
-	s.window = window{}
-	// The first completion can straddle panel opening. Its end establishes
-	// a lower bound for the next request in this turn.
-	eligible := s.eligible
-	s.eligible = true
-	if !eligible || (w.start > 0 && w.start < a.Since) {
-		s.round.incomplete = true
-		if validCount(p.Usage.Output) && validCount(p.TurnUsage.Output) && *p.TurnUsage.Output >= *p.Usage.Output {
-			s.round.reported = p.TurnUsage.Output
-		}
-		a.Boundary = true
-		return
+	start, end := s.pending, e.Time.UnixMilli()
+	s.pending, s.inFlight, s.streaming, s.lastEnd = end, 0, false, end
+	if e.P.Turn != "" && s.round.id != "" && e.P.Turn != s.round.id {
+		s.round = roundTotals{id: e.P.Turn}
+		start = 0
 	}
-	c := p.Usage
-	if !validCount(c.Input) || !validCount(c.Output) {
-		s.round.incomplete = true
-		a.Partial = true
-		return
+	if s.round.id == "" {
+		s.round.id = e.P.Turn
 	}
+	s.round.input += *c.Input
+	s.round.output += *c.Output
+	s.round.reported = e.P.TurnUsage
 	a.Input += *c.Input
 	a.Output += *c.Output
-	s.round.output += *c.Output
-	s.round.reported = p.TurnUsage.Output
 	a.Samples++
 	if validCount(c.Cached) && *c.Cached <= *c.Input {
 		a.Cached += *c.Cached
+		s.round.cached += *c.Cached
 	} else {
 		a.CacheUnknown = true
+		s.round.cacheUnknown = true
 	}
-	// A text window cannot be used to time a tool call or unfinished output.
-	if w.untimed || w.invalid || len(w.pending) > 0 || w.start == 0 || w.end <= w.start || w.end != w.messageEnd || *c.Output == 0 || w.end > at+1000 {
+	if s.root {
+		s.round.requestTPS = nil
+		a.LastTPS, a.LastAt = nil, 0
+	}
+	// End-to-end timing includes the first-token wait. Tool return events
+	// overwrite pending, so time spent executing the tool is excluded.
+	if start == 0 || end < start || end-start > 900_000 {
 		return
 	}
-	if !validCount(c.Reason) || *c.Reason > *c.Output || (*c.Reason > 0 && !w.reasoning) {
-		return
+	r := measurement{agent: s.thread, model: s.model, start: min(start, end-500), end: end, output: *c.Output}
+	if end >= a.keepFrom {
+		a.recent = append(a.recent, r)
 	}
-	rate := float64(*c.Output) * 1000 / float64(w.end-w.start)
-	s.round.generation = &rate
-	s.round.lastAt = w.end
-	a.publish(w.end, s.round, nil, nil)
+	if s.root && r.output > 0 {
+		rate := r.speed()
+		a.LastTPS, a.LastAt = &rate, end
+		s.round.requestTPS = &rate
+	}
 }
-func validCount(v *int64) bool { return v != nil && *v >= 0 && *v <= 1<<40 }

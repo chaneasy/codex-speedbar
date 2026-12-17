@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -18,14 +19,25 @@ var (
 	kernel       = syscall.NewLazyDLL("kernel32.dll")
 	gdi          = syscall.NewLazyDLL("gdi32.dll")
 	defProc      = user.NewProc("DefWindowProcW")
+	updateWindow = user.NewProc("UpdateWindow")
 	getPos       = user.NewProc("GetCursorPos")
+	getWindow    = user.NewProc("GetWindow")
+	getClassName = user.NewProc("GetClassNameW")
+	systemParams = user.NewProc("SystemParametersInfoW")
+	getDPI       = syscall.NewLazyDLL("shcore.dll").NewProc("GetDpiForMonitor")
 	getRect      = user.NewProc("GetWindowRect")
+	monitorFor   = user.NewProc("MonitorFromWindow")
+	monitorAt    = user.NewProc("MonitorFromPoint")
+	monitorInfo  = user.NewProc("GetMonitorInfoW")
+	enumMonitors = user.NewProc("EnumDisplayMonitors")
+	waitMessages = user.NewProc("MsgWaitForMultipleObjectsEx")
 	move         = user.NewProc("SetWindowPos")
 	getPID       = user.NewProc("GetWindowThreadProcessId")
 	queryName    = kernel.NewProc("QueryFullProcessImageNameW")
 	del          = gdi.NewProc("DeleteObject")
 	selectObject = gdi.NewProc("SelectObject")
 	textOut      = user.NewProc("DrawTextW")
+	setDIBits    = gdi.NewProc("SetDIBitsToDevice")
 	setInk       = gdi.NewProc("SetTextColor")
 )
 
@@ -70,12 +82,17 @@ type paint struct {
 
 var ui struct {
 	hwnd, owner           uintptr
-	focused               bool
+	focused, expandUp     bool
 	zh, dark, hover, drag bool
 	dx, dy                int32
-	grab                  point
-	host, frame           rect
+	saved                 placement
+	pinned                uintptr
+	path                  string
+	workArea, frame       rect
 	data                  view
+	icon                  iconFrame
+	pixels                []uint32
+	motion                disclosure
 	dpi                   int32
 }
 
@@ -94,6 +111,85 @@ func darkTheme() bool {
 	return result == 0 && light == 0
 }
 func redraw(h uintptr) { user.NewProc("InvalidateRect").Call(h, 0, 0) }
+
+func reducedMotion() bool {
+	const spiGetClientAreaAnimation = 0x1042
+	var enabled int32
+	ok, _, _ := systemParams.Call(spiGetClientAreaAnimation, 0, ptr(&enabled), 0)
+	return ok != 0 && enabled == 0
+}
+
+const (
+	defaultGap     = 16
+	panelWidth     = 280
+	compactHeight  = 36
+	sectionHeight  = 174
+	expandedHeight = compactHeight + 2*sectionHeight + 30
+)
+
+// The meter row stays at the anchored edge. Slide the details behind the
+// opposite edge of the window without reversing their reading order.
+func rowOffset(y int32) int32 {
+	if !ui.expandUp {
+		return 0
+	}
+	h := ui.frame.B - ui.frame.T
+	if y < compactHeight {
+		return h - px(compactHeight)
+	}
+	return h - px(expandedHeight) - px(compactHeight)
+}
+
+func iconRect() rect {
+	dy := rowOffset(0)
+	return rect{px(10), dy + px(10), px(26), dy + px(26)}
+}
+
+func revealColor(ink, bg uintptr, y int32) uintptr {
+	if y < compactHeight || ui.motion.position == 1 {
+		return ink
+	}
+	height := ui.frame.B - ui.frame.T
+	distance := height - px(y+10)
+	if ui.expandUp {
+		distance = px(y+10) + rowOffset(y)
+	}
+	weight := min(1.0, float64(px(expandedHeight)-height)/float64(px(26)))
+	weight *= min(1.0, max(0.0, 1-float64(distance)/float64(px(32))))
+	return blend(ink, bg, weight)
+}
+func blend(ink, bg uintptr, weight float64) uintptr {
+	var color uintptr
+	for shift := 0; shift < 24; shift += 8 {
+		a, b := float64((ink>>shift)&255), float64((bg>>shift)&255)
+		color |= uintptr(math.Round(a+(b-a)*weight)) << shift
+	}
+	return color
+}
+
+// GDI uses COLORREF for brushes but 32-bit DIBs use 0xRRGGBB.
+func bgr(c uintptr) uintptr { return (c&255)<<16 | (c & 0xff00) | (c>>16)&255 }
+
+// Rasterize the three round-ended strokes into a small top-down bitmap. One
+// blit replaces the entire icon without clearing the header between frames.
+func drawIcon(dc, foreground, background uintptr) {
+	n := px(26) - px(10)
+	if int32(cap(ui.pixels)) < n*n {
+		ui.pixels = make([]uint32, n*n)
+	}
+	pixels := ui.pixels[:n*n]
+	scale := float64(n) / 16
+	for y := int32(0); y < n; y++ {
+		for x := int32(0); x < n; x++ {
+			alpha := ui.icon.coverage((float64(x)+.5)/scale, (float64(y)+.5)/scale, scale)
+			pixels[y*n+x] = uint32(blend(background, foreground, alpha))
+		}
+	}
+	// BITMAPINFOHEADER, BI_RGB, one plane, 32 bits per pixel.
+	info := [10]int32{40, n, -n, 1 | 32<<16}
+	setDIBits.Call(dc, uintptr(px(10)), uintptr(iconRect().T), uintptr(n), uintptr(n), 0, 0, 0, uintptr(n), ptr(&pixels[0]), ptr(&info), 0)
+}
+
 func paintBar(h uintptr) {
 	var ps paint
 	dc, _, _ := user.NewProc("BeginPaint").Call(h, ptr(&ps))
@@ -101,67 +197,273 @@ func paintBar(h uintptr) {
 		return
 	}
 	defer user.NewProc("EndPaint").Call(h, ptr(&ps))
-	bg, ink, muted, accent, rule := uintptr(0xffffff), uintptr(0x292322), uintptr(0x746661), uintptr(0xd94651), uintptr(0xeee9e8)
+	bg, ink, muted, accent := uintptr(0xffffff), uintptr(0x161d21), uintptr(0x536169), uintptr(0x00765b)
+	strip, rule, outline, warning := uintptr(0xeff2f4), uintptr(0xd9dfe3), uintptr(0xcdd5da), uintptr(0x915000)
 	if ui.dark {
-		bg, ink, muted, accent, rule = 0x211d1c, 0xf7f2f2, 0xb6aaa7, 0xffabb3, 0x433a38
-	}
-	fill := func(x, y, w, h int32, color uintptr) {
-		b, _, _ := gdi.NewProc("CreateSolidBrush").Call(color)
-		r := rect{px(x), px(y), px(x + w), px(y + h)}
-		user.NewProc("FillRect").Call(dc, ptr(&r), b)
-		del.Call(b)
-	}
-	fill(0, 0, 268, 246, bg)
-	gdi.NewProc("SetBkMode").Call(dc, 1)
-	font := func(size int32, weight uintptr) uintptr {
-		v, _, _ := gdi.NewProc("CreateFontW").Call(uintptr(-px(size)), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, ptr(wide("Segoe UI")))
-		return v
-	}
-	small, large := font(12, 450), font(14, 650)
-	defer del.Call(small)
-	defer del.Call(large)
-	label := func(s string, x, y, w int32, col, f uintptr, right bool) {
-		r := rect{px(x), px(y), px(x + w), px(y + 20)}
-		flags := uintptr(0x20 | 0x04 | 0x8000 | 0x800)
-		if right {
-			flags |= 2
-		}
-		original, _, _ := selectObject.Call(dc, f)
-		setInk.Call(dc, col)
-		textOut.Call(dc, ptr(wide(s)), ^uintptr(0), ptr(&r), flags)
-		selectObject.Call(dc, original)
-	}
-	for i := int32(0); i < 3; i++ {
-		fill(12+i*5, 17-i*4, 3, 6+i*4, accent)
+		bg, ink, muted, accent = 0x202427, 0xf5f8fa, 0xb5bfc7, 0x62e4b7
+		strip, rule, outline, warning = 0x2e3439, 0x40494f, 0x50595f, 0xffc77c
 	}
 	v := ui.data
+	tint, status, hit := accent, muted, accent
 	if v.speed == "—" {
-		label(v.mode, 33, 7, 125, muted, small, false)
-	} else {
-		label(v.mode, 33, 7, 31, muted, small, false)
-		label(v.speed, 64, 7, 60, ink, large, true)
-		label("tok/s", 128, 7, 36, muted, small, false)
+		tint = muted
 	}
-	fill(166, 10, 1, 14, rule)
-	label(local("Cache", "缓存"), 175, 7, 37, muted, small, false)
-	label(v.cache, 211, 7, 46, accent, small, true)
-	if ui.hover {
-		fill(12, 34, 244, 1, rule)
-		fill(12, 138, 244, 1, rule)
-		labels := [7]string{local("Generation", "生成速度"), local("Turn average", "整轮均速"), local("Time to first token", "首字延迟"), local("Turn duration", "本轮耗时"), local("Input tokens", "输入 Token"), local("Output tokens", "输出 Token"), local("Total tokens", "合计 Token")}
-		for i, value := range v.details() {
-			y := int32(40 + i*23)
-			if i >= 4 {
-				y += 13
-			}
-			label(labels[i], 13, y, 120, muted, small, false)
-			label(value, 132, y, 123, ink, small, true)
+	if v.warning {
+		tint, status = warning, warning
+	}
+	if v.cache == "—" {
+		hit = muted
+	}
+	if icon := iconRect(); ps.area.L >= icon.L && ps.area.T >= icon.T && ps.area.R <= icon.R && ps.area.B <= icon.B {
+		drawIcon(dc, tint, bg)
+		return
+	}
+	width, height := px(panelWidth), ui.frame.B-ui.frame.T
+	// Present the entire resized frame in one blit.
+	target := dc
+	mem, _, _ := gdi.NewProc("CreateCompatibleDC").Call(target)
+	if mem != 0 {
+		defer gdi.NewProc("DeleteDC").Call(mem)
+		bitmap, _, _ := gdi.NewProc("CreateCompatibleBitmap").Call(target, uintptr(width), uintptr(height))
+		if bitmap != 0 {
+			defer del.Call(bitmap)
+			old, _, _ := selectObject.Call(mem, bitmap)
+			defer selectObject.Call(mem, old)
+			defer gdi.NewProc("BitBlt").Call(target, 0, 0, uintptr(width), uintptr(height), mem, 0, 0, 0x00cc0020)
+			dc = mem
 		}
-		label(v.status, 13, 216, 177, accent, small, false)
-		label(v.when, 193, 216, 62, muted, small, true)
 	}
+	paintRect := func(r rect, radius int32, color uintptr) {
+		brush, _, _ := gdi.NewProc("CreateSolidBrush").Call(bgr(color))
+		defer del.Call(brush)
+		if radius == 0 {
+			user.NewProc("FillRect").Call(dc, ptr(&r), brush)
+			return
+		}
+		diameter := uintptr(2 * radius)
+		region, _, _ := gdi.NewProc("CreateRoundRectRgn").Call(uintptr(r.L), uintptr(r.T), uintptr(r.R+1), uintptr(r.B+1), diameter, diameter)
+		if region != 0 {
+			gdi.NewProc("FillRgn").Call(dc, region, brush)
+			del.Call(region)
+		}
+	}
+	fill := func(x, y, w, h, r int32, color uintptr) {
+		dy := rowOffset(y)
+		if dy+px(y+h) <= 0 || dy+px(y) >= height {
+			return
+		}
+		paintRect(rect{px(x), dy + px(y), px(x + w), dy + px(y+h)}, px(r), revealColor(color, bg, y))
+	}
+	paintRect(rect{0, 0, width, height}, 0, outline)
+	border := px(1)
+	paintRect(rect{border, border, width - border, height - border}, px(12)-border, bg)
+	drawIcon(dc, tint, bg)
+	gdi.NewProc("SetBkMode").Call(dc, 1)
+	font := func(size int32, weight uintptr) uintptr {
+		f, _, _ := gdi.NewProc("CreateFontW").Call(uintptr(-px(size)), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, ptr(wide("Segoe UI")))
+		return f
+	}
+	const (
+		left   = 0
+		center = 1
+		right  = 2
+	)
+	// Coordinates remain in DIPs until the final edge rounding.
+	label := func(s string, x, y, w, h int32, col, f, align uintptr) {
+		dy := rowOffset(y)
+		if s == "" || dy+px(y) >= height || dy+px(y+h) <= 0 {
+			return
+		}
+		r := rect{px(x), dy + px(y), px(x + w), dy + px(y+h)}
+		original, _, _ := selectObject.Call(dc, f)
+		defer selectObject.Call(dc, original)
+		setInk.Call(dc, bgr(revealColor(col, bg, y)))
+		flags := uintptr(0x20|0x04|0x8000|0x800) | align
+		textOut.Call(dc, ptr(wide(s)), ^uintptr(0), ptr(&r), flags)
+	}
+	small, medium, bold := font(11, 450), font(11, 550), font(13, 650)
+	defer del.Call(small)
+	defer del.Call(medium)
+	defer del.Call(bold)
+	if v.speed == "—" {
+		label(v.mode, 32, 0, 123, 36, muted, medium, left)
+	} else {
+		label(v.mode, 32, 0, 32, 36, ink, medium, left)
+		speed := bold
+		if len([]rune(v.speed)) < 6 {
+			speed = font(15, 680)
+			defer del.Call(speed)
+		}
+		label(v.speed, 64, 0, 54, 36, ink, speed, right)
+		label("tok/s", 122, 0, 33, 36, muted, small, left)
+	}
+	fill(155, 11, 1, 14, 0, rule)
+	label(local("Cache hit", "缓存命中"), 156, 0, 60, 36, ink, medium, center)
+	label(v.cache, 216, 0, 54, 36, hit, bold, right)
+	if height <= px(compactHeight) {
+		return
+	}
+	large, detail, unit, caption := font(21, 665), font(12, 555), font(12, 450), font(10, 450)
+	defer del.Call(large)
+	defer del.Call(detail)
+	defer del.Call(unit)
+	defer del.Call(caption)
+	measure := func(s string, f uintptr) int32 {
+		var size point
+		orig, _, _ := selectObject.Call(dc, f)
+		words, _ := syscall.UTF16FromString(s)
+		gdi.NewProc("GetTextExtentPoint32W").Call(dc, ptr(&words[0]), uintptr(len(words)-1), ptr(&size))
+		selectObject.Call(dc, orig)
+		return (size.X*96 + ui.dpi - 1) / ui.dpi
+	}
+	tokens := [3]string{local("Input tokens", "输入 Token"), local("Output tokens", "输出 Token"), local("Total tokens", "合计 Token")}
+	for g, group := range [2]section{v.previous, v.session} {
+		y := int32(compactHeight + g*sectionHeight)
+		if rowOffset(y)+px(y) >= height {
+			break
+		}
+		if g == 0 && ui.expandUp {
+			edge := rowOffset(0)
+			paintRect(rect{px(10), edge - px(1), px(270), edge}, 0, rule)
+		} else {
+			fill(10, y, 260, 1, 0, rule)
+		}
+		label(group.title, 14, y+1, 95, 28, ink, bold, left)
+		label(group.note, 109, y+1, 157, 28, muted, small, right)
+		fill(140, y+29, 1, 42, 0, rule)
+		for i, x := range []int32{14, 153} {
+			label(group.labels[i], x, y+29, 113, 16, muted, small, left)
+			value, suffix, _ := strings.Cut(group.values[i], " ")
+			width := int32(113)
+			if suffix != "" {
+				width -= measure(suffix, unit) + 4
+			}
+			f := large
+			if measure(value, f) > width {
+				f = font(16, 650)
+				defer del.Call(f)
+			}
+			label(value, x, y+45, width, 26, ink, f, left)
+			if suffix != "" {
+				offset := min(width, measure(value, f)) + 4
+				label(suffix, x+offset, y+52, 113-offset, 18, muted, unit, left)
+			}
+		}
+		for i, name := range group.labels[2:] {
+			top := y + 74 + int32(i)*17
+			label(name, 14, top, 132, 17, muted, unit, left)
+			label(group.values[i+2], 146, top, 120, 17, ink, detail, right)
+		}
+		fill(10, y+131, 260, 36, 7, strip)
+		for i, name := range tokens {
+			x, end := int32(10+(260*i+1)/3), int32(10+(260*(i+1)+1)/3)
+			if i > 0 {
+				fill(x, y+135, 1, 28, 0, rule)
+			}
+			label(name, x+2, y+134, end-x-4, 14, muted, caption, center)
+			label(group.tokens[i], x+2, y+148, end-x-4, 16, ink, bold, center)
+		}
+	}
+	fill(10, expandedHeight-30, 260, 1, 0, rule)
+	label(v.status, 14, expandedHeight-30, 190, 30, status, small, left)
+	label(v.when, 206, expandedHeight-30, 60, 30, muted, small, right)
 }
 func mouse() point { var m point; getPos.Call(ptr(&m)); return m }
+
+// MONITORINFOEXW includes both the work area and the display device name.
+type displayInfo struct {
+	size         uint32
+	bounds, work rect
+	flags        uint32
+	device       [32]uint16
+}
+
+func readDisplay(m uintptr) (displayInfo, bool) {
+	var info displayInfo
+	info.size = uint32(unsafe.Sizeof(info))
+	ok, _, _ := monitorInfo.Call(m, ptr(&info))
+	return info, ok != 0
+}
+
+var findPinned = syscall.NewCallback(func(m, dc, bounds, data uintptr) uintptr {
+	info, ok := readDisplay(m)
+	if ok && syscall.UTF16ToString(info.device[:]) == ui.saved.Display {
+		ui.pinned = m
+		return 0
+	}
+	return 1
+})
+
+// Re-resolve the saved display at startup and after a display change. Keep
+// the preference when unplugged so reconnecting restores the old position.
+func resolvePinned() {
+	ui.pinned = 0
+	if ui.saved.Display != "" {
+		enumMonitors.Call(0, 0, findPinned, 0)
+	}
+}
+
+func monitorDPI(m uintptr) int32 {
+	var x, y uint32
+	if hr, _, _ := getDPI.Call(m, 0, ptr(&x), ptr(&y)); hr == 0 && x > 0 {
+		return int32(x)
+	}
+	return 96
+}
+
+func selectDisplay() bool {
+	m := ui.pinned
+	if m == 0 {
+		m, _, _ = monitorFor.Call(ui.owner, 2)
+	} // MONITOR_DEFAULTTONEAREST
+	info, ok := readDisplay(m)
+	if !ok {
+		ui.pinned = 0
+		return false
+	}
+	ui.workArea = info.work
+	ui.dpi = monitorDPI(m)
+	ui.dx, ui.dy = px(defaultGap), px(defaultGap)
+	if ui.pinned != 0 {
+		ui.dx = int32(math.Round(ui.saved.Right * float64(ui.dpi) / 96))
+		ui.dy = int32(math.Round(ui.saved.Top * float64(ui.dpi) / 96))
+	}
+	return info.work.R-info.work.L >= px(panelWidth+12) && info.work.B-info.work.T >= px(compactHeight+12)
+}
+
+func finishDrag(h uintptr) {
+	var frame rect
+	if ok, _, _ := getRect.Call(h, ptr(&frame)); ok == 0 || frame == ui.frame {
+		return
+	}
+	// On both 64-bit targets POINT is passed by value. Use the drop point
+	// when the meter straddles two monitors, as on macOS.
+	mousePos := mouse()
+	var m uintptr
+	if mousePos.X >= frame.L && mousePos.X < frame.R && mousePos.Y >= frame.T && mousePos.Y < frame.B {
+		pointBits := uintptr(uint32(mousePos.X)) | uintptr(uint32(mousePos.Y))<<32
+		m, _, _ = monitorAt.Call(pointBits, 2)
+	} else {
+		m, _, _ = monitorFor.Call(h, 2)
+	}
+	info, ok := readDisplay(m)
+	if !ok {
+		return
+	}
+	meterTop := frame.T
+	if ui.expandUp {
+		meterTop = frame.B - px(compactHeight)
+	}
+	ui.dpi = monitorDPI(m)
+	r := info.work
+	dx := max(px(6), min(r.R-frame.L-px(panelWidth), r.R-r.L-px(panelWidth+6)))
+	dy := max(px(6), min(meterTop-r.T, r.B-r.T-px(compactHeight+6)))
+	ui.saved = placement{syscall.UTF16ToString(info.device[:]), float64(dx) * 96 / float64(ui.dpi), float64(dy) * 96 / float64(ui.dpi)}
+	ui.pinned = m
+	ui.frame = frame
+	persistPlacement(ui.path, ui.saved)
+}
+
 func wndproc(h, kind, w, l uintptr) uintptr {
 	switch kind {
 	case 0xf:
@@ -171,53 +473,57 @@ func wndproc(h, kind, w, l uintptr) uintptr {
 		return 1
 	case 0x21:
 		return 3 // MA_NOACTIVATE
-	case 0x201:
-		m := mouse()
+	case 0x84: // WM_NCHITTEST: let Windows move the panel in its native drag loop.
+		return 2 // HTCAPTION
+	case 0x231: // WM_ENTERSIZEMOVE
 		ui.drag = true
-		ui.grab = point{m.X - ui.frame.L, m.Y - ui.frame.T}
-		user.NewProc("SetCapture").Call(h)
 		return 0
-	case 0x200:
-		if ui.drag {
-			m := mouse()
-			ui.dx = ui.host.R - m.X + ui.grab.X - px(268)
-			ui.dy = m.Y - ui.grab.Y - ui.host.T
-			place()
-		}
-		return 0
-	case 0x202, 0x215:
+	case 0x232: // WM_EXITSIZEMOVE
 		if ui.drag {
 			ui.drag = false
-			user.NewProc("ReleaseCapture").Call()
+			ui.motion.last = time.Now()
+			finishDrag(h)
 		}
 		return 0
-	case 0x203:
-		ui.dx = px(22)
-		ui.dy = px(58)
-		place()
+	case 0xa3: // WM_NCLBUTTONDBLCLK
+		ui.saved = placement{}
+		ui.pinned = 0
+		persistPlacement(ui.path, ui.saved)
 		return 0
+	case 0x7e: // WM_DISPLAYCHANGE
+		resolvePinned()
 	}
 	r, _, _ := defProc.Call(h, kind, w, l)
 	return r
 }
 func place() {
-	h := int32(34)
-	if ui.hover {
-		h = 246
-	}
-	w := px(268)
-	h = px(h)
-	r := ui.host
+	progress := ui.motion.position
+	w := px(panelWidth)
+	h := px(compactHeight) + int32(math.Round(float64(px(expandedHeight)-px(compactHeight))*progress))
+	r := ui.workArea
 	x := max(r.L+px(6), r.R-max(px(6), ui.dx)-w)
-	y := max(r.T+px(6), min(r.T+ui.dy, r.B-h-px(6)))
+	offset, up := panelOrigin(r.B-r.T, ui.dy, px(compactHeight), h, px(6))
+	y := r.T + offset
+	if ui.expandUp != up {
+		ui.expandUp = up
+		redraw(ui.hwnd)
+	}
 	next := rect{x, y, x + w, y + h}
-	if next == ui.frame && ui.focused {
+	// A click can put the main window back in front. Never promote this
+	// window into the topmost band or re-raise it on animation frames.
+	above, _, _ := getWindow.Call(ui.hwnd, 3) // GW_HWNDPREV
+	raise := !ui.focused || above == ui.owner
+	if next == ui.frame && !raise {
 		return
 	}
 	ui.frame = next
 	ui.focused = true
-	move.Call(ui.hwnd, ^uintptr(0), uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x50) // TOPMOST, NOACTIVATE | SHOWWINDOW
-	region, _, _ := gdi.NewProc("CreateRoundRectRgn").Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(px(22)), uintptr(px(22)))
+	flags := uintptr(0x50) // SWP_NOACTIVATE | SWP_SHOWWINDOW
+	if !raise {
+		flags |= 0x04 // SWP_NOZORDER
+	}
+	move.Call(ui.hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), flags) // HWND_TOP
+	region, _, _ := gdi.NewProc("CreateRoundRectRgn").Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(px(12)*2), uintptr(px(12)*2))
 	ok, _, _ := user.NewProc("SetWindowRgn").Call(ui.hwnd, region, 1)
 	if ok == 0 {
 		del.Call(region)
@@ -229,7 +535,19 @@ func foreground() bool {
 	if h == 0 {
 		return false
 	}
+	// File dialogs may have the very same process image as the main window.
+	if enabled, _, _ := user.NewProc("IsWindowEnabled").Call(h); enabled == 0 {
+		return false
+	}
 	if h != ui.owner {
+		if owner, _, _ := getWindow.Call(h, 4); owner != 0 {
+			return false
+		} // GW_OWNER
+		var class [256]uint16
+		count, _, _ := getClassName.Call(h, ptr(&class[0]), uintptr(len(class)))
+		if count == 0 || syscall.UTF16ToString(class[:count]) == "#32770" {
+			return false
+		}
 		var pid uint32
 		getPID.Call(h, ptr(&pid))
 		process, err := syscall.OpenProcess(0x1000, false, pid)
@@ -248,19 +566,18 @@ func foreground() bool {
 		default:
 			return false
 		}
+		if ui.focused {
+			user.NewProc("ShowWindow").Call(ui.hwnd, 0)
+		}
 		ui.owner = h
+		ui.focused = false
+		ui.motion = disclosure{}
+		ui.drag = false
 	}
 	if minimized, _, _ := user.NewProc("IsIconic").Call(h); minimized != 0 {
 		return false
 	}
-	dpi, _, _ := user.NewProc("GetDpiForWindow").Call(h)
-	if dpi > 0 && int32(dpi) != ui.dpi {
-		ui.dx = ui.dx * int32(dpi) / ui.dpi
-		ui.dy = ui.dy * int32(dpi) / ui.dpi
-		ui.dpi = int32(dpi)
-	}
-	ok, _, _ := getRect.Call(h, ptr(&ui.host))
-	return ok != 0 && ui.host.R-ui.host.L > px(285) && ui.host.B-ui.host.T > px(264)
+	return selectDisplay()
 }
 func selfTest() { fmt.Println(version) }
 func runOverlay(s *sampler, done <-chan struct{}, direct bool) {
@@ -268,15 +585,16 @@ func runOverlay(s *sampler, done <-chan struct{}, direct bool) {
 	lang, _, _ := kernel.NewProc("GetUserDefaultUILanguage").Call()
 	ui.zh = lang&1023 == 4
 	ui.dpi = 96
-	ui.dx = 22
-	ui.dy = 58
+	ui.path = placementPath()
+	ui.saved = loadPlacement(ui.path)
+	resolvePinned()
 	mod, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
 	cursor, _, _ := user.NewProc("LoadCursorW").Call(0, 32512)
 	class := windowClass{style: 8, callback: syscall.NewCallback(wndproc), module: mod, cursor: cursor, name: wide("CodexSpeedbarOverlay")}
 	if id, _, _ := user.NewProc("RegisterClassW").Call(ptr(&class)); id == 0 {
 		return
 	}
-	h, _, _ := user.NewProc("CreateWindowExW").Call(0x08000088, ptr(class.name), ptr(wide("Codex Speedbar")), 0x80000000, 0, 0, 268, 34, 0, 0, mod, 0)
+	h, _, _ := user.NewProc("CreateWindowExW").Call(0x08000080, ptr(class.name), ptr(wide("Codex Speedbar")), 0x80000000, 0, 0, panelWidth, compactHeight, 0, 0, mod, 0)
 	if h == 0 {
 		return
 	}
@@ -284,7 +602,9 @@ func runOverlay(s *sampler, done <-chan struct{}, direct bool) {
 	defer user.NewProc("DestroyWindow").Call(h)
 	var m msg
 	var nextTheme time.Time
+	var reduceMotion bool
 	for {
+		started := time.Now()
 		for {
 			ok, _, _ := user.NewProc("PeekMessageW").Call(ptr(&m), 0, 0, 0, 1)
 			if ok == 0 {
@@ -295,44 +615,63 @@ func runOverlay(s *sampler, done <-chan struct{}, direct bool) {
 			}
 			user.NewProc("DispatchMessageW").Call(ptr(&m))
 		}
-		delay := 80 * time.Millisecond
+		delay := 50 * time.Millisecond
 		if !foreground() {
+			s.hidden = true
 			if ui.focused {
 				user.NewProc("ShowWindow").Call(h, 0)
 				ui.hover = false
 				ui.focused = false
 				ui.drag = false
-				ui.owner = 0
+				ui.motion = disclosure{}
 			}
 			if direct {
-				return
+				if alive, _, _ := user.NewProc("IsWindow").Call(ui.owner); alive == 0 {
+					return
+				}
 			}
-			delay = 350 * time.Millisecond
+			delay = 250 * time.Millisecond
 		} else {
 			now := time.Now()
 			if now.After(nextTheme) {
 				ui.dark = darkTheme()
+				reduceMotion = reducedMotion()
 				nextTheme = now.Add(5 * time.Second)
 				redraw(h)
 			}
 			if !ui.drag {
 				m := mouse()
 				r := ui.frame
-				ui.hover = ui.focused && m.X >= r.L && m.X < r.R && m.Y >= r.T && m.Y < r.B
-			} else {
-				delay = 16 * time.Millisecond
+				ui.hover = ui.workArea.B-ui.workArea.T >= px(expandedHeight+12) && ui.focused && m.X >= r.L && m.X < r.R && m.Y >= r.T && m.Y < r.B
 			}
-			v := format(s.update(now), ui.zh)
+			ui.motion.update(now, ui.hover, reduceMotion)
+			v := s.displayView(now, ui.zh)
+			if ui.drag || ui.motion.moving() {
+				delay = time.Second / 60
+			} else if v.live && !reduceMotion {
+				delay = time.Second / 30
+			}
+			frame := v.icon(now.UnixMilli(), reduceMotion)
 			if v != ui.data {
 				ui.data = v
+				user.NewProc("SetWindowTextW").Call(h, ptr(wide(v.description(ui.zh))))
 				redraw(h)
+			} else if frame != ui.icon {
+				icon := iconRect()
+				user.NewProc("InvalidateRect").Call(h, ptr(&icon), 0)
 			}
+			ui.icon = frame
 			place()
+			updateWindow.Call(h)
 		}
 		select {
 		case <-done:
 			return
-		case <-time.After(delay):
+		default:
+		}
+		// Wake for input immediately, including the initial mouse down at idle.
+		if left := delay - time.Since(started); left > 0 {
+			waitMessages.Call(0, 0, uintptr((left+time.Millisecond-1)/time.Millisecond), 0x04ff, 4) // QS_ALLINPUT, MWMO_INPUTAVAILABLE
 		}
 	}
 }

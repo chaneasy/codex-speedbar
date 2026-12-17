@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,176 +54,132 @@ func put(t *testing.T, home, file, data string) string {
 func mainSample() string {
 	return meta("a", "user") + start(1) + item("Reasoning", 100, 1300) + item("AgentMessage", 1300, 2100) + usage(2200, "resp1", 1000, 900, 100, 60)
 }
-func TestGenerationTimeIncludesReasoningOnce(t *testing.T) {
+
+func closeTo(x, y float64) bool { return math.Abs(x-y) < 1e-8 }
+func single(t *testing.T, data string, now int) Snapshot {
+	t.Helper()
 	dir := t.TempDir()
-	put(t, dir, "a", mainSample()+record(10200, "event_msg", obj{"type": "task_complete", "duration_ms": 10200, "turn_id": "t"}))
-	s := newPanel(epoch).poll(dir, at(11000))
-	if s.LastTPS == nil || *s.LastTPS != 50 || s.LastAt != at(2100).UnixMilli() || s.Input != 1000 || s.Output != 100 || s.Partial || s.Unavailable {
-		t.Fatalf("%+v", s)
-	}
+	f := put(t, dir, "a", meta("a", "user")+data)
+	return (&panel{}).read(dir, []logFile{{"a", f}}, at(now))
 }
-func TestAllProjectsSubagentsDuplicatesAndIDE(t *testing.T) {
+func toolResult(ms int) string {
+	return record(ms, "response_item", obj{"type": "function_call_output"})
+}
+func TestLiveEstimateThenCorrection(t *testing.T) {
 	dir := t.TempDir()
-	put(t, dir, "a", mainSample())
-	put(t, dir, "a-copy", mainSample())
-	put(t, dir, "b", meta("b", "subagent")+start(400)+item("AgentMessage", 700, 3700)+usage(3800, "resp2", 9000, 4500, 60, 0)+usage(3850, "resp2", 9000, 4500, 60, 0))
-	put(t, dir, "c", strings.ReplaceAll(strings.ReplaceAll(mainSample(), "Codex Desktop", "codex_cli_rs"), "resp1", "cli"))
-	put(t, dir, "d", strings.ReplaceAll(strings.ReplaceAll(mainSample(), "Codex Desktop", "codex_vscode"), "resp1", "ide"))
-	a := newPanel(epoch)
-	for range 2 {
-		s := a.poll(dir, at(4000))
-		if s.Input != 10000 || s.Cached != 5400 || s.Output != 160 || s.Samples != 2 || s.LastTPS == nil || *s.LastTPS != 20 {
-			t.Fatalf("%+v", s)
+	a := &panel{}
+	path := put(t, dir, "a", meta("a", "user")+start(1000)+usage(6000, "a", 1000, 950, 500, 300)+toolResult(16000))
+	read := func(ms int) Snapshot { return a.read(dir, []logFile{{"a", path}}, at(ms)) }
+	if s := read(17000); !s.Estimated || !closeTo(s.LiveTPS, 100.0/3) || s.Output != 500 || s.LastTPS == nil || *s.LastTPS != 100 {
+		t.Fatal(s)
+	}
+	if s := read(19500); s.LiveTPS != 100 || format(s, true).speed != "≈100.0" {
+		t.Fatal(s)
+	}
+	put(t, dir, "a", usage(20000, "b", 500, 400, 600, 20)+finish(20000, 19000, 1000))
+	for ms, want := range map[int]float64{20000: 150, 21000: 100, 22000: 50, 23000: 0} {
+		s := read(ms)
+		if s.Estimated || s.LiveTPS != want || s.LastTPS == nil || *s.LastTPS != 150 || s.Previous.TPS == nil || !closeTo(*s.Previous.TPS, 1100.0/19) || s.Output != 1100 || s.Cached != 1350 {
+			t.Fatal(ms, s)
+		}
+		v := format(s, true)
+		if ms < 23000 && v.mode != "实时" {
+			t.Fatal(v)
+		}
+		if ms == 23000 && (v.mode != "上轮" || v.speed != "57.9" || v.speed+" tok/s" != v.previous.values[0]) {
+			t.Fatal(v)
 		}
 	}
 }
-func TestOnlyCompleteReliableWindows(t *testing.T) {
-	message := item("AgentMessage", 10, 1010)
-	for name, events := range map[string]string{
-		"no timing": "", "missing reasoning": message + usage(1200, "r", 100, 10, 50, 20),
-		"zero": item("AgentMessage", 100, 100), "backwards": item("AgentMessage", 101, 100),
-		"overlap tool": item("Reasoning", 1, 3) + item("CommandExecution", 3, 9) + message,
-		"tool args":    message + record(1011, "response_item", obj{"type": "function_call"}),
-		"ambiguous":    message + item("AgentMessage", 1100, 1190),
-		"pending":      record(3, "event_msg", obj{"type": "item_started", "item": obj{"type": "Reasoning"}, "started_at_ms": at(1).UnixMilli()}) + message,
-		"cancelled":    message + record(1020, "event_msg", obj{"type": "turn_aborted", "turn_id": "t"}),
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			put(t, dir, "a", meta("a", "user")+start(1)+events+usage(1300, "r", 100, 10, 50, 0))
-			s := newPanel(epoch).poll(dir, at(2000))
-			if s.LastTPS != nil {
-				t.Fatal("misleading speed", *s.LastTPS)
-			}
-		})
-	}
-}
-func TestZeroDurationItemsAreNotAClock(t *testing.T) {
+func TestEstimateHistoryAndExpiry(t *testing.T) {
+	s := &stream{thread: key("a"), model: key("m")}
+	rows := []measurement{{s.thread, s.model, 9000, 10000, 100}, {s.thread, s.model, 6000, 9000, 600}, {s.thread, s.model, 5000, 6000, 100}, {s.thread, s.model, 4000, 5000, 1000}, {key("b"), key("n"), 3000, 4000, 1000}}
 	for _, tc := range []struct {
-		name                  string
-		reasonEnd, messageEnd int
-	}{
-		{"two instant events five milliseconds apart", 100, 105},
-		{"instant reasoning", 100, 1105},
-		{"instant message", 104, 105},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			put(t, dir, "a", meta("a", "user")+start(1)+
-				item("Reasoning", 100, tc.reasonEnd)+item("AgentMessage", 105, tc.messageEnd)+usage(1200, "bad", 1000, 990, 200, 40))
-			a := newPanel(epoch)
-			s := a.poll(dir, at(1300))
-			if s.LastTPS != nil || s.LastAt != 0 || s.Input != 1000 || s.Cached != 990 || s.Output != 200 || s.Samples != 1 {
-				t.Fatalf("invalid timing should affect speed only: %+v", s)
-			}
-			if v := format(s, true); v.speed != "—" || v.mode != "等待测速" || v.generation != "—" {
-				t.Fatal(v)
-			}
-			put(t, dir, "a", item("AgentMessage", 1500, 2500)+usage(2600, "good", 50, 10, 35, 0))
-			s = a.poll(dir, at(2700))
-			if s.LastTPS == nil || *s.LastTPS != 35 || format(s, false).mode != "Gen" {
-				t.Fatal(s)
-			}
-			put(t, dir, "a", item("AgentMessage", 3000, 3000)+usage(3050, "again", 50, 0, 10, 0))
-			s = a.poll(dir, at(3200))
-			if s.LastTPS == nil || *s.LastTPS != 35 || s.LastAt != at(2500).UnixMilli() || s.Output != 245 || format(s, true).mode != "生成" {
-				t.Fatal(s)
-			}
-		})
+		now   int64
+		model string
+		want  float64
+	}{{10000, "m", 160}, {620000, "m", 300}, {620000, "n", 1000}, {620000, "p", 400}, {1810001, "m", 0}} {
+		s.model = key(tc.model)
+		got, ok := estimate(rows, s, tc.now)
+		if got != tc.want || ok != (tc.want > 0) {
+			t.Fatal(tc, got, ok)
+		}
+	}
+	data := start(1) + usage(1001, "r", 90, 20, 50, 0) + toolResult(2000)
+	for _, tc := range []struct {
+		extra string
+		now   int
+	}{{"", 302001}, {record(3000, "event_msg", obj{"type": "turn_aborted", "turn_id": "t"}), 6000}} {
+		if s := single(t, data+tc.extra, tc.now); s.Estimated || s.Generating || s.LiveTPS != 0 {
+			t.Fatal(s)
+		}
 	}
 }
-
-func TestPanelBoundaryAndResume(t *testing.T) {
-	dir := t.TempDir()
-	put(t, dir, "a", mainSample())
-	early := newPanel(epoch)
-	late := newPanel(at(1000))
-	early.poll(dir, at(2300))
-	l := late.poll(dir, at(2300))
-	if !l.Boundary || l.Input != 0 || l.LastTPS != nil {
-		t.Fatal(l)
+func TestRequestTimingBounds(t *testing.T) {
+	for _, tc := range []struct {
+		from, to int
+		want     float64
+	}{{100, 100, 200}, {100, 500, 200}, {100, 1100, 100}, {100, 99, 0}, {100, 900101, 0}} {
+		s := single(t, start(tc.from)+usage(tc.to, "r", 100, 0, 100, 40), tc.to+3000)
+		if s.Output != 100 || (tc.want == 0) != (s.LastTPS == nil) || s.LastTPS != nil && *s.LastTPS != tc.want {
+			t.Fatal(tc, s)
+		}
 	}
-	put(t, dir, "a", item("AgentMessage", 3000, 4000)+usage(4100, "resp2", 500, 0, 10, 0))
-	e := early.poll(dir, at(10000))
-	l = late.poll(dir, at(10000))
-	if e.Input != 1500 || l.Input != 500 || l.CacheUnknown || l.Cached != 0 || l.LastTPS == nil || *l.LastTPS != 10 {
-		t.Fatal(e, l)
+	if s := single(t, usage(1000, "x", 100, 80, 50, 0), 2000); s.LastTPS != nil || s.Output != 50 {
+		t.Fatal(s)
+	}
+}
+func TestLegacyDeltaAndModernSwitch(t *testing.T) {
+	old := func(ms, i, o int) string {
+		return record(ms, "event_msg", obj{"type": "token_count", "info": obj{"total_token_usage": obj{"input_tokens": i, "output_tokens": o, "cached_input_tokens": i / 2, "total_tokens": i + o}, "last_token_usage": obj{"input_tokens": 20, "output_tokens": 10, "cached_input_tokens": 5}}})
+	}
+	data := start(1) + old(1000, 500, 200) + old(1001, 500, 200) + old(2000, 600, 250) + old(3000, 20, 10) + usage(4000, "new", 50, 10, 70, 0) + old(4001, 300, 200)
+	s := single(t, data, 8000)
+	if s.Samples != 4 || s.Input != 190 || s.Output != 140 || s.Cached != 70 || s.Partial {
+		t.Fatal(s)
 	}
 }
 func TestIncrementalLargeWriteAndArchive(t *testing.T) {
 	dir := t.TempDir()
 	file := put(t, dir, "a", mainSample())
-	a := newPanel(epoch)
-	a.poll(dir, at(2400))
+	a := &panel{}
+	read := func(ms int) Snapshot { return a.read(dir, []logFile{{"a", file}}, at(ms)) }
+	read(2400)
 	row := usage(5200, "r2", 20, 5, 80, 0)
-	put(t, dir, "a", record(2401, "response_item", obj{"type": "function_call_output", "output": strings.Repeat("x", 3<<20)})+item("AgentMessage", 3000, 5000)+row[:70])
-	if s := a.poll(dir, at(5000)); s.Samples != 1 || s.Partial {
+	put(t, dir, "a", record(3200, "response_item", obj{"type": "function_call_output", "output": strings.Repeat("x", 3<<20)})+row[:70])
+	if s := read(5000); s.Samples != 1 || s.Partial {
 		t.Fatal(s)
 	}
 	put(t, dir, "a", row[70:])
 	archived := filepath.Join(dir, "archived_sessions")
-	if e := os.Mkdir(archived, 0700); e != nil {
-		t.Fatal(e)
+	if err := os.Mkdir(archived, 0700); err != nil {
+		t.Fatal(err)
 	}
-	if e := os.Rename(file, filepath.Join(archived, filepath.Base(file))); e != nil {
-		t.Fatal(e)
+	dst := filepath.Join(archived, filepath.Base(file))
+	if err := os.Rename(file, dst); err != nil {
+		t.Fatal(err)
 	}
-	s := a.poll(dir, at(7000))
-	if s.Samples != 2 || s.Input != 1020 || s.LastTPS == nil || *s.LastTPS != 40 || s.Partial {
+	file = dst
+	if s := read(7000); s.Samples != 2 || s.Input != 1020 || s.LastTPS == nil || *s.LastTPS != 40 || s.Partial {
 		t.Fatal(s)
+	}
+	if err := os.WriteFile(file, []byte(mainSample()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !read(7100).CatchingUp || read(7200).Samples != 1 {
+		t.Fatal("did not rebuild truncated file")
 	}
 }
-func TestReplayAndOversize(t *testing.T) {
-	dir := t.TempDir()
-	a := newPanel(at(1000))
-	old := record(1, "response_item", obj{"type": "message", "text": strings.Repeat("x", 1024)})
-	file := put(t, dir, "a", meta("a", "user")+strings.Repeat(old, 1100)+start(2000)+item("AgentMessage", 2500, 3500)+usage(3500, "first", 100, 80, 50, 0))
-	s := a.poll(dir, at(4000))
-	if s.Samples != 1 || s.LastTPS == nil || *s.LastTPS != 50 {
-		t.Fatal(s)
-	}
-	if e := os.WriteFile(file, []byte(mainSample()), 0600); e != nil {
-		t.Fatal(e)
-	}
-	a.poll(dir, at(4500))
-	put(t, dir, "a", strings.Repeat("x", maxLine+100)+"\n"+start(5000)+item("AgentMessage", 6000, 8000)+usage(8200, "r3", 40, 8, 70, 0))
-	s = a.poll(dir, at(9000))
-	if !s.Partial || s.Input != 140 || s.LastTPS == nil || *s.LastTPS != 35 {
-		t.Fatal(s)
-	}
-}
-func TestMissingDirectoryAndSymlinks(t *testing.T) {
-	dir := t.TempDir()
-	a := newPanel(epoch)
-	if !a.poll(dir, epoch).Unavailable {
-		t.Fatal("missing sessions")
-	}
-	file := put(t, dir, "a", mainSample())
-	if e := os.Symlink(file, filepath.Join(filepath.Dir(file), "rollout-other.jsonl")); e != nil {
-		t.Log("symlinks unavailable")
-	}
-	s := a.poll(dir, at(3000))
-	if s.Unavailable || len(a.files) != 1 {
-		t.Fatal(s)
-	}
-}
-func TestMissingInvalidOrLegacyUsage(t *testing.T) {
-	dir := t.TempDir()
-	a := newPanel(epoch)
-	put(t, dir, "a", meta("a", "user")+start(1)+record(100, "event_msg", obj{"type": "token_count"}))
-	if s := a.poll(dir, at(4100)); !s.Partial || s.Input != 0 {
-		t.Fatal(s)
-	}
-	put(t, dir, "a", usage(5000, "bad", -1, 20, 40, 0)+usage(6000, "", 300, 20, 40, 0)+usage(7000, "badcache", 20, 50, 40, 0))
-	s := a.poll(dir, at(8000))
-	if s.Input != 20 || !s.Partial || !s.CacheUnknown {
+func TestInvalidSamplesAndOversize(t *testing.T) {
+	s := single(t, strings.Repeat("x", maxLine+1)+"\n"+start(1000)+usage(5000, "bad", -1, 20, 40, 0)+usage(6000, "", 300, 20, 40, 0)+usage(7000, "badcache", 20, 50, 40, 0), 8000)
+	if s.Input != 320 || !s.Partial || !s.CacheUnknown || format(s, false).cache != "—" {
 		t.Fatal(s)
 	}
 }
 func TestNoBodyPathOrIdentifiersInResponse(t *testing.T) {
 	dir := t.TempDir()
-	put(t, dir, "secret-filename", mainSample()+"bad DO_NOT_RETURN\n")
-	s := newPanel(epoch).poll(dir, at(4000))
+	path := put(t, dir, "secret-filename", mainSample()+"bad DO_NOT_RETURN\n")
+	s := (&panel{}).read(dir, []logFile{{"a", path}}, at(4000))
 	b, _ := json.Marshal(s)
 	for _, secret := range []string{"DO_NOT_RETURN", "resp1", "secret-filename", dir, "thread_id"} {
 		if bytes.Contains(b, []byte(secret)) {

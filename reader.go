@@ -18,10 +18,22 @@ const (
 )
 
 type cursor struct {
-	info    os.FileInfo
-	offset  int64
-	stream  stream
-	desktop bool
+	info   os.FileInfo
+	offset int64
+	stream stream
+}
+
+type panel struct {
+	Snapshot
+	selected digest
+	files    map[digest]*cursor
+	seen     map[digest]struct{}
+	recent   []measurement
+	keepFrom int64
+}
+
+func (a *panel) reset(id digest) {
+	*a = panel{selected: id, files: make(map[digest]*cursor), seen: make(map[digest]struct{})}
 }
 
 // A bounded record reader. Partial lines are retried at the same offset on the
@@ -42,134 +54,99 @@ func line(r *bufio.Reader) (data []byte, n int64, err error) {
 		}
 	}
 }
-func header(f *os.File) (*cursor, error) {
-	b, n, e := line(bufio.NewReaderSize(f, 64<<10))
-	if e != nil {
-		return nil, e
-	}
-	var h struct {
-		Type    string
-		Payload struct {
-			ID           string
-			Originator   string
-			ThreadSource string `json:"thread_source"`
-		}
-	}
-	if len(b) == 0 || json.Unmarshal(b, &h) != nil || h.Type != "session_meta" || len(h.Payload.ID) == 0 {
-		return nil, fs.ErrInvalid
-	}
-	origin := strings.ToLower(h.Payload.Originator)
-	source := h.Payload.ThreadSource
-	desktop := (origin == "codex desktop" || origin == "codex_desktop" || origin == "codex-desktop" || origin == "chatgpt desktop") && (source == "" || source == "user" || source == "subagent")
-	return &cursor{desktop: desktop, offset: n, stream: stream{thread: key(strings.ToLower(h.Payload.ID))}}, nil
-}
 
-// Only a visible panel's request reaches this function. Keep offsets, never
-// file handles, absolute paths, partial records, or user content between calls.
-func (a *panel) poll(home string, now time.Time) Snapshot {
-	a.touched = now
-	a.Unavailable = false
-	a.CatchingUp = false
-	budget := int64(scanBudget)
-	if home == "" {
-		a.Unavailable = true
-		return a.Snapshot
+// The SQLite path is a hint. Confine all log reads to a real sessions root
+// and verify the file's own thread ID before accepting any events.
+func openLog(home, path string) (*os.File, error) {
+	if !filepath.IsAbs(path) || !strings.HasPrefix(filepath.Base(path), "rollout-") || !strings.HasSuffix(path, ".jsonl") {
+		return nil, fs.ErrInvalid
 	}
 	for _, dir := range []string{"sessions", "archived_sessions"} {
 		base := filepath.Join(home, dir)
-		info, err := os.Lstat(base)
-		if os.IsNotExist(err) && dir == "archived_sessions" {
+		name, err := filepath.Rel(base, path)
+		if err != nil || !filepath.IsLocal(name) {
 			continue
 		}
+		info, err := os.Lstat(base)
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			a.Unavailable = true
-			continue
+			return nil, fs.ErrInvalid
 		}
 		root, err := os.OpenRoot(base)
 		if err != nil {
-			a.Unavailable = true
-			continue
+			return nil, err
 		}
-		err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
-			if err != nil {
-				a.Unavailable = true
-				return nil
-			}
-			if d.IsDir() || !d.Type().IsRegular() || !strings.HasPrefix(d.Name(), "rollout-") {
-				return nil
-			}
-			stat, e := d.Info()
-			if e != nil {
-				a.Unavailable = true
-				return nil
-			}
-			if !stat.Mode().IsRegular() || stat.ModTime().UnixMilli() < a.Since {
-				return nil
-			}
-			if !strings.HasSuffix(name, ".jsonl") {
-				if strings.Contains(name, ".jsonl.") {
-					a.Partial = true
-				}
-				return nil
-			}
-			if budget <= 0 {
-				a.CatchingUp = true
-				return fs.SkipAll
-			}
-			if err := a.consume(root, filepath.FromSlash(name), stat, &budget); err != nil && !errors.Is(err, io.EOF) {
-				a.Unavailable = true
-			}
-			return nil
-		})
-		root.Close()
+		defer root.Close()
+		stat, err := root.Lstat(name)
 		if err != nil {
-			a.Unavailable = true
+			return nil, err
 		}
-	}
-	result := a.Snapshot
-	for _, c := range a.files {
-		if c.desktop && !c.stream.modern && c.stream.legacyAt > 0 && now.UnixMilli()-c.stream.legacyAt > 3000 {
-			result.Partial = true
+		if !stat.Mode().IsRegular() {
+			return nil, fs.ErrInvalid
 		}
+		f, err := root.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		if actual, e := f.Stat(); e != nil || !os.SameFile(actual, stat) {
+			f.Close()
+			return nil, fs.ErrInvalid
+		}
+		return f, nil
 	}
-	return result
+	return nil, fs.ErrInvalid
 }
-func (a *panel) consume(root *os.Root, name string, stat os.FileInfo, budget *int64) error {
-	// Keep the same offset across an archive move. Replay replacements safely
-	// using response-level deduplication across all files belonging to this panel.
-	id := key(filepath.Base(name))
-	c := a.files[id]
-	if c != nil && (!os.SameFile(c.info, stat) || stat.Size() < c.offset || (stat.Size() == c.offset && !stat.ModTime().Equal(c.info.ModTime()))) {
-		c = nil
+
+func header(f *os.File, expected digest, root bool) (*cursor, error) {
+	b, n, err := line(bufio.NewReaderSize(f, 64<<10))
+	if err != nil {
+		return nil, err
 	}
-	if c != nil && (!c.desktop || stat.Size() == c.offset) {
-		return nil
+	var h struct {
+		Type    string
+		Time    time.Time `json:"timestamp"`
+		Payload struct {
+			ID           string
+			AgentPath    string `json:"agent_path"`
+			FirstOrdinal int64  `json:"subagent_history_start_ordinal"`
+		}
 	}
-	f, e := root.Open(name)
-	if e != nil {
-		return e
+	if json.Unmarshal(b, &h) != nil || h.Type != "session_meta" || h.Payload.ID == "" || key(strings.ToLower(h.Payload.ID)) != expected {
+		return nil, fs.ErrInvalid
+	}
+	if h.Payload.AgentPath == "" {
+		h.Payload.AgentPath = "/root"
+	}
+	return &cursor{offset: n, stream: stream{thread: expected, root: root, created: h.Time.UnixMilli(), firstOrdinal: h.Payload.FirstOrdinal, agentPath: h.Payload.AgentPath}}, nil
+}
+
+var errReplaced = errors.New("rollout replaced")
+
+func (a *panel) consume(home string, log logFile, budget *int64) error {
+	f, err := openLog(home, log.path)
+	if err != nil {
+		return err
 	}
 	defer f.Close()
-	if actual, e := f.Stat(); e != nil || !actual.Mode().IsRegular() || !os.SameFile(actual, stat) {
-		return fs.ErrInvalid
+	stat, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	id := key(log.id)
+	c := a.files[id]
+	if c != nil && (!os.SameFile(c.info, stat) || stat.Size() < c.offset || (stat.Size() == c.offset && !stat.ModTime().Equal(c.info.ModTime()))) {
+		return errReplaced
 	}
 	if c == nil {
-		c, e = header(f)
-		if e != nil {
-			return e
+		c, err = header(f, id, id == a.selected)
+		if err != nil {
+			return err
 		}
 		a.files[id] = c
-		c.info = stat
-		if !c.desktop {
-			return nil
-		}
-		// Avoid walking through a long pre-existing history. Search backward for
-		// a complete record from before the baseline, then scan forward from there.
-		if stat.Size()-c.offset > 512<<10 {
-			c.offset = tailStart(f, c.offset, stat.Size(), a.Since)
-		}
 	}
 	c.info = stat
+	if c.offset == stat.Size() {
+		return nil
+	}
 	r := bufio.NewReaderSize(io.NewSectionReader(f, c.offset, stat.Size()-c.offset), 64<<10)
 	for c.offset < stat.Size() {
 		if *budget <= 0 {
@@ -177,15 +154,16 @@ func (a *panel) consume(root *os.Root, name string, stat os.FileInfo, budget *in
 			break
 		}
 		b, n, err := line(r)
+		if err == io.EOF {
+			return nil
+		} // retry an incomplete tail at the next poll
 		if err != nil {
 			return err
 		}
 		c.offset += n
 		*budget -= n
 		if len(b) == 0 {
-			a.Partial = true
-			c.stream.window.invalid = true
-			c.stream.round.incomplete = true
+			c.stream.gap(a)
 			continue
 		}
 		c.stream.ingest(b, a)
@@ -193,26 +171,70 @@ func (a *panel) consume(root *os.Root, name string, stat os.FileInfo, budget *in
 	return nil
 }
 
-func tailStart(f *os.File, first, end, since int64) int64 {
-	// Only seek past records positively identified as older than panel open.
-	// Missing/invalid timestamps fall back to forward replay.
-	for width := int64(256 << 10); width < end-first; width *= 2 {
-		pos := end - width
-		r := bufio.NewReaderSize(io.NewSectionReader(f, pos, width), 64<<10)
-		_, skip, err := line(r)
-		if err != nil {
-			continue
-		}
-		b, n, err := line(r)
-		if err != nil {
-			continue
-		}
-		var stamp struct {
-			T time.Time `json:"timestamp"`
-		}
-		if json.Unmarshal(b, &stamp) == nil && !stamp.T.IsZero() && stamp.T.UnixMilli() < since {
-			return pos + skip + n
+func (a *panel) poll(home string, now time.Time) Snapshot {
+	id, err := selection(home)
+	if err != nil {
+		return Snapshot{Unavailable: true}
+	}
+	if id == "" {
+		return Snapshot{NoSelection: true}
+	}
+	logs, err := family(home, id)
+	if err != nil {
+		return Snapshot{Unavailable: true}
+	}
+	snapshot := a.read(home, logs, now)
+	// A cold replay can span a navigation. Never publish a stale result.
+	current, err := selection(home)
+	if err != nil {
+		return Snapshot{Unavailable: true}
+	}
+	if current != id {
+		return Snapshot{NoSelection: true}
+	}
+	return snapshot
+}
+
+func (a *panel) read(home string, logs []logFile, now time.Time) Snapshot {
+	selected := key(logs[0].id)
+	if a.selected != selected {
+		a.reset(selected)
+	}
+	// When an edge disappears, rebuild so detached agents stop contributing.
+	matches := 0
+	for _, log := range logs {
+		if a.files[key(log.id)] != nil {
+			matches++
 		}
 	}
-	return first
+	if matches != len(a.files) {
+		a.reset(selected)
+	}
+	budget := int64(scanBudget)
+	a.keepFrom = now.UnixMilli() - historyMS
+	a.CatchingUp = false
+	missingChild := false
+	for i, log := range logs {
+		if budget <= 0 {
+			a.CatchingUp = true
+			break
+		}
+		err := a.consume(home, log, &budget)
+		if errors.Is(err, errReplaced) {
+			a.reset(selected)
+			return Snapshot{CatchingUp: true}
+		}
+		if err != nil {
+			if i == 0 {
+				return Snapshot{Unavailable: true}
+			}
+			missingChild = true
+			if c := a.files[key(log.id)]; c != nil {
+				c.stream.inFlight = 0
+			}
+		}
+	}
+	result := a.live(now.UnixMilli())
+	result.Partial = result.Partial || missingChild
+	return result
 }

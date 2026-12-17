@@ -1,12 +1,12 @@
 {
   "name": "codex-speedbar-windows-arm64",
-  "version": "0.1.0-preview.4",
-  "description": "A floating readout for the latest completed response and cache hits in Codex Desktop on Windows ARM64.",
+  "version": "0.2.0-preview.9",
+  "description": "A floating readout for live speed, tokens and cache hits for the selected local chat in Codex Desktop on Windows ARM64.",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Codex Speedbar (Windows ARM64)",
     "shortDescription": "Local floating token meter for Windows ARM64",
     "category": "Productivity",
-    "brandColor": "#5146D9"
+    "brandColor": "#00765B"
   }
 }

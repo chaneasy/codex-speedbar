@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0-preview.4"
+const version = "0.2.0-preview.9"
 
 type obj = map[string]any
 type request struct {
@@ -92,16 +92,96 @@ func serve(in io.Reader, out io.Writer, start func()) {
 	}
 }
 
-// A single compact readout, and an expanded breakdown on hover. The labels
-// always distinguish completed responses from live generation.
+// Each section owns its own metrics. Only the compact header follows live speed.
 type view struct {
 	mode, speed, cache, when, status string
-	generation, turn, ttft, duration string
-	input, output, total             string
+	previous, session                section
+	live, warning                    bool
 }
 
-func (v view) details() [7]string {
-	return [7]string{v.generation, v.turn, v.ttft, v.duration, v.input, v.output, v.total}
+// A traveling pulse signals live sampling. Heights are independent of throughput.
+// Interpolate the original keyframes so the pulse keeps its 960 ms period.
+func (v view) iconBars(ms int64, reducedMotion bool) [3]float64 {
+	if !v.live || reducedMotion {
+		return [3]float64{6, 10, 14}
+	}
+	wave := [...]float64{5, 6, 8, 11, 14, 16, 15, 13, 10, 8, 6, 5}
+	i := int(ms / 80 % int64(len(wave)))
+	fraction := float64(ms%80) / 80
+	height := func(offset int) float64 {
+		j := (i + offset) % len(wave)
+		return wave[j] + (wave[(j+1)%len(wave)]-wave[j])*fraction
+	}
+	return [3]float64{height(0), height(8), height(4)}
+}
+
+type section struct {
+	title, note string
+	labels      [5]string
+	values      [5]string
+	tokens      [3]string
+}
+
+func (s section) fields() []string {
+	fields := []string{s.title, s.note}
+	for i, name := range s.labels {
+		fields = append(fields, name, s.values[i])
+	}
+	return append(fields, s.tokens[:]...)
+}
+
+// Only publish a new accessible description when the readings change.
+// Units and token labels are drawn separately from the numeric fields.
+func (v view) description(zh bool) string {
+	cache := "Cache hit"
+	tokens := [3]string{"Input tokens", "Output tokens", "Total tokens"}
+	if zh {
+		cache = "缓存命中"
+		tokens = [3]string{"输入 Token", "输出 Token", "合计 Token"}
+	}
+	header := "Codex Speedbar " + v.mode
+	if v.speed != "—" {
+		header += " " + v.speed + " tok/s"
+	}
+	parts := []string{header, cache + " " + v.cache}
+	for _, group := range []section{v.previous, v.session} {
+		parts = append(parts, strings.TrimSpace(group.title+" "+group.note))
+		for i, name := range group.labels {
+			parts = append(parts, name+" "+group.values[i])
+		}
+		for i, name := range tokens {
+			parts = append(parts, name+" "+group.tokens[i])
+		}
+	}
+	return strings.Join(append(parts, strings.TrimSpace(v.status+" "+v.when)), ", ")
+}
+
+func rateText(rate *float64) string {
+	if rate == nil {
+		return "—"
+	}
+	return strings.TrimPrefix(compactRate(*rate), "≈") + " tok/s"
+}
+
+func tokenRow(in, out *int64) [3]string {
+	row := [3]string{"—", "—", "—"}
+	if in != nil {
+		row[0] = tokenCount(*in)
+	}
+	if out != nil {
+		row[1] = tokenCount(*out)
+	}
+	if in != nil && out != nil {
+		row[2] = tokenCount(*in + *out)
+	}
+	return row
+}
+
+func hitRate(in, cached *int64) string {
+	if in == nil || *in == 0 || cached == nil {
+		return "—"
+	}
+	return fmt.Sprintf("%.1f%%", 100*float64(*cached)/float64(*in))
 }
 
 func seconds(ms *int64) string {
@@ -134,6 +214,23 @@ func compactRate(rate float64) string {
 	return "—"
 }
 
+func tokenCount(n int64) string {
+	if n < 1_000 {
+		return fmt.Sprintf("%d", n)
+	}
+	// One hundredth of a K is 10 tokens. Promote when rounding would show 1000K.
+	step, unit := int64(10), "K"
+	if n >= 999_995 {
+		step, unit = 10_000, "M"
+	}
+	hundredths := n / step
+	if n%step >= step/2 {
+		hundredths++
+	}
+	s := fmt.Sprintf("%d.%02d", hundredths/100, hundredths%100)
+	return strings.TrimSuffix(strings.TrimRight(s, "0"), ".") + unit
+}
+
 func format(s Snapshot, zh bool) view {
 	label := func(en, cn string) string {
 		if zh {
@@ -141,63 +238,130 @@ func format(s Snapshot, zh bool) view {
 		}
 		return en
 	}
-	v := view{mode: label("Waiting", "等待测速"), speed: "—", cache: "—", generation: "—", turn: "—", ttft: seconds(s.FirstTokenMS), duration: seconds(s.DurationMS), status: label("Waiting for a reply", "等待回复完成")}
-	if s.TurnTPS != nil && *s.TurnTPS > 0 {
-		v.mode = label("Turn", "整轮")
-		v.speed = strings.TrimPrefix(compactRate(*s.TurnTPS), "≈")
-		v.turn = v.speed + " tok/s"
-		v.status = label("Includes waiting and tools", "含等待和工具耗时")
+	v := view{mode: label("Waiting", "等待测速"), speed: "—", cache: "—", status: label("Waiting for a reply", "等待回复完成")}
+	empty := [5]string{"—", "—", "—", "—", "—"}
+	v.previous = section{
+		title: label("Last turn", "上一轮"), note: label("No completed turn", "暂无已完成问答"),
+		labels: [5]string{
+			label("Average speed", "平均速度"), label("Final request", "末次请求"),
+			label("First token", "首字延迟"), label("Turn duration", "问答耗时"), label("Cache hit rate", "缓存命中率"),
+		},
+		values: empty, tokens: tokenRow(nil, nil),
 	}
-	if s.LastTPS != nil && s.LastAt > 0 {
-		v.mode = label("Gen", "生成")
-		v.speed = compactRate(*s.LastTPS)
-		v.generation = v.speed + " tok/s"
-		v.status = label("Excludes tool time", "不含工具等待")
+	v.session = section{
+		title: label("Session", "整轮"), note: label("All activity", "当前会话累计"),
+		labels: [5]string{
+			label("Average speed", "平均速度"), label("Completed turns", "已完成问答"),
+			label("Avg. first token", "平均首字延迟"), label("Total duration", "累计耗时"), label("Cache hit rate", "缓存命中率"),
+		},
+		values: empty, tokens: tokenRow(nil, nil),
 	}
-	if s.LastAt > 0 {
-		v.when = time.UnixMilli(s.LastAt).Local().Format("15:04:05")
-	}
-	if s.Input > 0 && !s.CacheUnknown {
-		v.cache = fmt.Sprintf("%.1f%%", 100*float64(s.Cached)/float64(s.Input))
-	}
-	quantity := func(n int64) string {
-		if s.Unavailable && s.Samples == 0 {
-			return "—"
+	if s.NoSelection || s.Unavailable {
+		v.mode = label("No thread", "等待会话")
+		v.status = label("Select a local chat", "等待识别本地会话")
+		if s.Unavailable {
+			v.warning = true
+			v.mode = label("Unavailable", "暂不可用")
+			v.status = label("Data unavailable", "数据暂不可用")
 		}
-		return fmt.Sprintf("%d", n)
+		v.previous.note = ""
+		return v
 	}
-	v.input = quantity(s.Input)
-	v.output = quantity(s.Output)
-	v.total = quantity(s.Input + s.Output)
+	last, h := s.Previous, s.History
+	if last.At > 0 {
+		v.previous.note = time.UnixMilli(last.At).Local().Format("15:04:05") + label("", " 完成")
+		v.previous.values = [5]string{
+			rateText(last.TPS), rateText(last.RequestTPS), seconds(last.FirstTokenMS),
+			seconds(last.DurationMS), hitRate(last.Input, last.Cached),
+		}
+		v.previous.tokens = tokenRow(last.Input, last.Output)
+	}
+	if !s.CacheUnknown {
+		v.cache = hitRate(&s.Input, &s.Cached)
+	}
+	v.session.tokens = tokenRow(&s.Input, &s.Output)
+	v.session.values[1] = fmt.Sprintf("%d", h.Completed) + label("", " 轮")
+	v.session.values[4] = v.cache
+	if h.TimedMS > 0 {
+		avg := float64(h.TimedOutput) * 1000 / float64(h.TimedMS)
+		v.session.values[0] = rateText(&avg)
+		v.session.values[3] = seconds(&h.TimedMS)
+	}
+	if h.Latencies > 0 {
+		avg := h.FirstTokenMS / h.Latencies
+		v.session.values[2] = seconds(&avg)
+	}
+	shownAt := s.LastAt
 	switch {
-	case s.Unavailable:
-		v.status = label("Data unavailable", "数据暂不可用")
+	case s.LiveTPS > 0:
+		v.live = true
+		v.mode = label("Live", "实时")
+		v.speed = compactRate(s.LiveTPS)
+		if s.Estimated {
+			v.status = label("3 s average with estimate", "近 3 秒，含预测值")
+		} else {
+			v.speed = strings.TrimPrefix(v.speed, "≈")
+			v.status = label("3 s measured average", "近 3 秒，实测均速")
+		}
+	case s.Generating:
+		v.mode = label("Measuring…", "正在测速")
+		v.status = label("Waiting for a sample", "等待有效速度样本")
+	case last.TPS != nil && *last.TPS > 0:
+		v.mode = label("Turn", "上轮")
+		v.speed = strings.TrimPrefix(compactRate(*last.TPS), "≈")
+		shownAt = last.At
+		v.status = label("Includes waiting and tools", "含等待和工具耗时")
+	case s.LastTPS != nil && s.LastAt > 0:
+		v.mode = label("Last", "最近")
+		v.speed = strings.TrimPrefix(compactRate(*s.LastTPS), "≈")
+		v.status = label("Last request incl. first wait", "最近请求，含首字等待")
+	}
+	if shownAt > 0 {
+		v.when = time.UnixMilli(shownAt).Local().Format("15:04:05")
+	}
+
+	switch {
 	case s.CatchingUp:
+		v.live = false
+		v.mode = label("Loading…", "正在补算")
+		v.speed, v.cache = "—", "—"
 		v.status = label("Catching up…", "正在补算…")
 	case s.Partial || s.CacheUnknown:
+		v.warning = true
 		v.status = label("Partial usage", "部分用量不可用")
-	case s.Boundary:
-		v.status = label("Partial first reply skipped", "已排除跨界用量")
-	case s.Samples > 0 && v.speed == "—":
+	case !s.Generating && s.Samples > 0 && v.speed == "—":
 		v.status = label("Waiting for valid timing", "等待可用的计时数据")
 	}
 	return v
 }
 
 type sampler struct {
-	home    string
-	state   *panel
-	next    time.Time
-	pending chan Snapshot
-	current Snapshot
-	busy    bool
+	home      string
+	state     *panel
+	next      time.Time
+	pending   chan Snapshot
+	current   Snapshot
+	formatted view
+	chinese   bool
+	busy      bool
+	hidden    bool
+}
+
+// Animation frames usually reuse the same immutable snapshot.
+func (s *sampler) displayView(now time.Time, zh bool) view {
+	before := s.current
+	if current := s.update(now); current != before || s.formatted.mode == "" || s.chinese != zh {
+		s.formatted, s.chinese = format(current, zh), zh
+	}
+	return s.formatted
 }
 
 // Only the UI thread calls update. Keep disk I/O off that thread, with at
 // most one scan in flight. No polling occurs while the overlay is hidden.
 func (s *sampler) update(now time.Time) Snapshot {
 	if s.state == nil {
-		s.state = newPanel(now)
+		s.state = &panel{}
+		s.current = Snapshot{NoSelection: true}
 		s.pending = make(chan Snapshot, 1)
 	}
 	select {
@@ -205,11 +369,19 @@ func (s *sampler) update(now time.Time) Snapshot {
 		s.busy = false
 	default:
 	}
+	if s.hidden {
+		s.current = Snapshot{NoSelection: true}
+		if s.busy {
+			return s.current
+		}
+		s.hidden = false
+		s.next = time.Time{}
+	}
 	if !s.next.IsZero() && !now.Before(s.next) {
 		s.next = time.Time{}
 	}
 	if s.next.IsZero() && s.pending != nil && !s.busy {
-		s.next = now.Add(3 * time.Second)
+		s.next = now.Add(500 * time.Millisecond)
 		s.busy = true
 		go func() { s.pending <- s.state.poll(s.home, now) }()
 	}

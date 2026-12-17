@@ -1,3 +1,3 @@
-d629d87b5547f437fad503b8dd6581890a700422993aacaa5095564826af5ff9  plugins/codex-speedbar/bin/speedbar
-e30cd771bbe595de96fbe61fea7c29177825d02d05f624b98a7d6150e753b906  plugins/codex-speedbar-windows/bin/speedbar.exe
-daca75a0ebba25d8e7353fc250eb3365d7bed8c6ae41f142f5d0a90801ece8ee  plugins/codex-speedbar-windows-arm64/bin/speedbar.exe
+05b58f305805d8006642ed2773fe0ca3f868c9ffc7f9f076a23ccd3493f70745  plugins/codex-speedbar/bin/speedbar
+3b083f45d9f6a2db2d9716d3ee09fe80de9ae54652070be27ee5fd15c212e2fc  plugins/codex-speedbar-windows/bin/speedbar.exe
+fe585ffee0c234ae8285a93b255cbc27d3968bc80ab3fabe726de54db2603c8b  plugins/codex-speedbar-windows-arm64/bin/speedbar.exe

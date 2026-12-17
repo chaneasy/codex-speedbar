@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codex Speedbar · 界面规范</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;color:#19211f;background:#fafbfb;font:14px/1.55 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+main,nav {width:min(1120px,94%);margin:auto}
+nav,nav div,.line,.stage h3,.heading,.metric,footer,.tools {display:flex;align-items:center;justify-content:space-between}
+nav {height:72px;border-bottom:1px solid #dce2e1}
+nav div {gap:12px;font-size:18px;letter-spacing:-.5px;font-weight:650}
+nav small {font-size:13px;font-weight:500;color:#5c6966;letter-spacing:0;border-left:1px solid #cad1cf;padding-left:14px;margin-left:3px}
+a {color:#006b52;text-underline-offset:4px;text-decoration-thickness:1px;font-size:13px}
+h1,h2,h3,p,fieldset {margin:0}
+.lab {display:grid;grid-template-columns:255px minmax(0,1fr);gap:44px;margin:38px 0 48px}
+.tools {align-items:stretch;flex-direction:column;justify-content:flex-start;gap:21px;padding-top:6px}
+h1 {font-size:28px;letter-spacing:-1px;font-weight:650;line-height:1.3}
+p,small {color:#52615c;font-size:13px}
+.tools p {margin-top:8px;line-height:1.75}
+fieldset {border:none;padding:0;min-width:0}
+legend,label {font-size:13px;font-weight:550;padding:0;display:block}
+select,button {color:inherit;font:inherit;cursor:pointer}
+select,.segments {display:flex;width:100%;height:38px;border-radius:9px;margin-top:8px;font-size:13px}
+select {background:white;border:1px solid #cfd7d5;padding:0 8px}
+.segments {padding:3px;background:#e9edec}
+button {flex:1;border:0;border-radius:7px;background:none;color:#52615c}
+button[aria-pressed=true] {color:#10221d;background:white;box-shadow:0 1px 4px #172e2321;font-weight:600}
+button:hover {color:#005b45}
+:focus-visible {outline:2px solid #008666;outline-offset:3px}
+.line {cursor:pointer;height:24px}
+input {appearance:none;background:#a3afab;border-radius:20px;width:34px;height:20px;padding:3px;cursor:pointer;margin:0}
+input:before {content:'';display:block;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #19211f33}
+input:checked {background:#00765b}
+input:checked:before {margin-left:auto}
+.tips {border-top:1px solid #dae1de;padding-top:16px}
+.tips b {font-size:13px;color:#006953}
+.board {display:grid;grid-template-columns:1fr 1fr;border-radius:18px;overflow:hidden;isolation:isolate}
+.stage {position:relative;height:578px;overflow:hidden;user-select:none;background-color:#e9edef;background-image:radial-gradient(#243c3a13 .7px,transparent .9px);background-size:14px 14px}
+.stage.dark {background-color:#121617;background-image:radial-gradient(#e1f8f815 .7px,transparent .9px)}
+.stage h3 {padding:19px 23px;color:#526062;font-size:13px;font-weight:550;justify-content:flex-start;gap:7px}
+.stage h3 span {margin-left:auto;font-size:11px;letter-spacing:.2px;font-weight:450}
+.dark h3 {color:#bcc6c8}
+.stage svg {width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round}
+/* Native overlay specimens. All dimensions are logical units at 1×. */
+.light,nav {
+  --surface:#FFFFFF; --ink:#161D21; --muted:#536169; --accent:#00765B;
+  --strip:#EFF2F4; --rule:#D9DFE3; --outline:#CDD5DA; --warning:#915000;
+  --shadow:0 2px 4px #14292d0a,0 8px 20px #14292d12;
+}
+.dark {
+  --surface:#202427; --ink:#F5F8FA; --muted:#B5BFC7; --accent:#62E4B7;
+  --strip:#2E3439; --rule:#40494F; --outline:#50595F; --warning:#FFC77C;
+  --shadow:0 2px 4px #0002,0 8px 20px #0003;
+}
+.meter {position:absolute;left:calc(50% - 140px);top:66px;width:280px;height:36px;overflow:hidden;border-radius:12px;color:var(--ink);background:var(--surface);box-shadow:var(--shadow);font-size:12px;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:0}
+.meter:after {content:'';position:absolute;inset:0;border:1px solid var(--outline);border-radius:inherit;pointer-events:none}
+.expanded {top:130px;height:414px}
+.interactive .expanded {display:none}
+.interactive .compact {cursor:grab;touch-action:none}
+.compact.drag {cursor:grabbing}
+.meter header {display:grid;align-items:center;grid-template-columns:22px 32px 58px 33px 1px 60px 54px;height:36px;padding-inline:10px;font-size:11px;font-weight:550}
+svg.mark {display:block;width:16px;height:16px;color:var(--accent);stroke:currentColor;stroke-width:3;stroke-linecap:round;fill:none}
+nav .mark {width:20px;height:20px;margin:0 1px}
+/* Reveal each stroke from its fixed foot. The round caps add 3 to the visible height. */
+.mark path {stroke-dasharray:13 16;stroke-dashoffset:10}
+.mark path:nth-child(2) {stroke-dashoffset:6;--phase:-640ms}
+.mark path:nth-child(3) {stroke-dashoffset:2;--phase:-320ms}
+@media (prefers-reduced-motion:no-preference) {
+  .sampling:not(.still) .mark path {animation:pulse 960ms linear var(--phase,0ms) infinite}
+}
+@keyframes pulse {
+  0%,91.6667%,100% {stroke-dashoffset:11;opacity:.52}
+  8.3333%,83.3333% {stroke-dashoffset:10;opacity:.56}
+  16.6667%,75% {stroke-dashoffset:8;opacity:.65}
+  25% {stroke-dashoffset:5;opacity:.78}
+  33.3333% {stroke-dashoffset:2;opacity:.91}
+  41.6667% {stroke-dashoffset:0;opacity:1}
+  50% {stroke-dashoffset:1;opacity:.96}
+  58.3333% {stroke-dashoffset:3;opacity:.87}
+  66.6667% {stroke-dashoffset:6;opacity:.74}
+}
+.meter header strong {font-size:15px;text-align:right;padding-right:4px;font-weight:680}
+.meter header .long {font-size:13px}
+.meter header .empty {grid-column:2/5;color:var(--muted)}
+.meter header em {height:14px;background:var(--rule)}
+.meter header b {text-align:right;color:var(--accent);font-size:13px;font-weight:650}
+.meter header .missing,.missing .mark {color:var(--muted)}
+.meter header .hit {text-align:center;font-weight:500}
+.meter small,.meter time,.meter .unit {color:var(--muted);font-size:11px;font-weight:450}
+.group {height:174px;margin:0 10px;border-top:1px solid var(--rule)}
+.heading,.metric {margin:0 4px}
+.heading {height:28px;font-weight:680;font-size:13px}
+.pair {height:42px;display:grid;grid-template-columns:1fr 1fr;padding:0 4px}
+.pair>div+div {padding-left:12px;border-left:1px solid var(--rule)}
+.pair small {display:block;line-height:16px}
+.pair strong {font-size:21px;font-weight:665;line-height:26px;letter-spacing:-.45px}
+.pair .unit {margin-left:4px;font-size:12px}
+.rows {margin:3px 0 6px}
+.metric {height:17px;font-size:11.5px;color:var(--muted)}
+.metric b {color:var(--ink);font-size:12px;font-weight:555}
+.tokens {display:grid;grid-template-columns:repeat(3,1fr);height:36px;text-align:center;align-items:center;border-radius:7px;background:var(--strip)}
+.tokens div+div {border-left:1px solid var(--rule)}
+.tokens small {display:block;font-size:10px;line-height:13px}
+.tokens b {display:block;font-size:13px;line-height:16px;font-weight:640}
+.meter footer {height:30px;margin:0 10px;padding:0 4px;border-top:1px solid var(--rule);font-size:11px;color:var(--muted)}
+.warning footer span,.warning .mark {color:var(--warning)}
+.spec {padding:26px 0 32px;border-top:1px solid #dce2e1;display:grid;grid-template-columns:255px minmax(0,1fr);gap:44px}
+h2 {font-size:19px;letter-spacing:-.4px;font-weight:625;margin-bottom:5px}
+.samples {display:grid;grid-template-columns:repeat(4,1fr);gap:22px}
+.samples b {font-size:13px;display:block;font-weight:560;margin:7px 0 2px}
+.samples small {font-size:12px;display:block}
+.swatch {height:40px;display:flex;border-radius:7px;overflow:hidden;border:1px solid #19211f15}
+.swatch i {flex:1}
+.type {height:35px;display:flex;align-items:baseline;line-height:35px;font-variant-numeric:tabular-nums}
+.rules {display:grid;gap:16px}
+.rules p {line-height:1.8}
+.rules b {display:block;margin-bottom:2px;color:#19211f;font-weight:600}
+.measure {display:flex;border-block:1px solid #ced8d6;padding:7px 0;align-items:stretch;font-size:12px;color:#4c5b58;font-variant-numeric:tabular-nums}
+.measure span {text-align:center;flex:174 0 0;border-left:1px solid #ced8d6}
+.measure span:first-child {flex:36 0 56px;border:0}
+.measure span:last-child {flex:30 0 56px}
+.measure strong {display:block;color:#006953;font-size:18px;font-weight:600}
+.end {border-top:1px solid #dce2e1;padding:22px 0 44px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+@media(max-width:1030px){.lab,.spec{grid-template-columns:208px minmax(0,1fr);gap:24px}.samples{gap:12px}}
+@media(max-width:915px){.lab,.spec{grid-template-columns:1fr;margin:22px 0}.tools{display:grid;grid-template-columns:1fr 1fr;gap:14px 22px}.tools>div,.line{grid-column:1/-1}.tools .line{grid-column:auto;align-self:end;height:38px}.tips{display:none}h1{font-size:23px}.tools p{margin-top:3px}nav{height:60px}}
+@media(max-width:675px){main,nav{width:calc(100% - 24px)}.board{grid-template-columns:1fr}.samples{grid-template-columns:1fr 1fr}nav small{display:none}.tools{column-gap:10px}.stage h3{padding-inline:16px}.stage{height:562px}.expanded{top:120px}.compact{top:62px}.segments,select{font-size:12px}}
+</style>
+<nav><div><svg class="mark" viewBox="0 0 16 16" aria-hidden="true">
+  <g transform="translate(1.8 14.5) skewX(-12)"><path d="M0 0v-13"/><path d="M4.8 0v-13"/><path d="M9.6 0v-13"/></g>
+</svg>Codex Speedbar<small>界面规范</small></div><a href="#layout">查看标注与规则 ↓</a></nav>
+<main>
+<section class="lab">
+  <aside class="tools">
+    <div><h1>悬浮速度计</h1><p id="guide">收起时看速度与会话缓存命中率，展开后对比上一轮和整轮。</p></div>
+    <label>数据状态<select id="state"></select></label>
+    <fieldset><legend>组件语言</legend><div class="segments" id="language"><button aria-pressed="true">简体中文</button><button aria-pressed="false">English</button></div></fieldset>
+    <fieldset><legend>预览方式</legend><div class="segments" id="mode"><button aria-pressed="true">并排对照</button><button aria-pressed="false">交互演示</button></div></fieldset>
+    <label class="line">减少动态效果<input type="checkbox" role="switch" id="reduce"></label>
+    <div class="tips"><b>读数说明</b><p id="explain" aria-live="polite"></p></div>
+  </aside>
+  <div class="board" id="board">
+    <div class="stage light"><h3><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></svg>浅色<span>280 × 36 &nbsp;/&nbsp; 414</span></h3></div>
+    <div class="stage dark"><h3><svg viewBox="0 0 24 24"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg>深色<span>280 × 36 &nbsp;/&nbsp; 414</span></h3></div>
+  </div>
+</section>
+<section class="spec" id="layout"><div><h2>尺寸与排布</h2><p>宽度固定为 280。下方数值为各区域高度，单位为逻辑像素。</p></div>
+  <div class="rules">
+    <div class="measure"><span>顶栏<strong>36</strong></span><span>上一轮<strong>174</strong></span><span>整轮<strong>174</strong></span><span>页脚<strong>30</strong></span></div>
+    <p><b>两种高度，一个顶栏</b>收起时保留 36，展开至 414。外圆角 12，描边 1。分隔线和 Token 条距两侧各 10，正文内缩至 14。两组的均速、延迟、耗时和命中率沿同一条轴线对齐。</p>
+    <p><b>数据范围</b>顶栏速度随状态切换，缓存命中率始终取当前会话。上一轮保留最近一次已完成问答，整轮累计包含已记录的子任务用量。合计用原始输入与输出相加，再按 K、M 缩写。</p>
+    <p><b>悬停与动效</b>仅显示实时速度时，三条线依次升高、变亮再回落，波峰每 320 毫秒向右移一格。展开和收起沿用临界阻尼，反向时保留速度。开启减少动态效果后直接切换尺寸，三条短线静止。</p>
+  </div>
+</section>
+<section class="spec"><div><h2>语义色</h2><p>左为浅色，右为深色。</p></div><div class="samples" id="colors"></div></section>
+<section class="spec"><div><h2>数字与文字</h2><p>系统字体，数字采用等宽字形。</p></div><div class="samples" id="type"></div></section>
+<div class="end"><small>全部为模拟数据，按 1× 逻辑尺寸预览。</small><a href="README.md">开发标注与验收清单（Markdown）↗</a><a href="../../generated/figma-20261217T083856994Z-f56a5fba.png">查看 Figma AI 原始概念稿 ↗</a></div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const board = $('#board'), state = $('#state'), reduce = $('#reduce');
+const media = matchMedia('(prefers-reduced-motion: reduce)');
+const stages = [...board.querySelectorAll('.stage')];
+let english = false, interactive = false;
+const t = (cn,en) => english ? en : cn;
+const states = {
+  estimate:['实时 · 含预测','实时','Live','≈52.3','近 3 秒，含预测值','3 s average with estimate','≈ 表示含预测。预测仅用于实时速度，不计入 Token 用量。'],
+  live:['实时 · 实测','实时','Live','52.3','近 3 秒，实测均速','3 s measured average','三条短线只表示正在采样。高度与速度无关。'],
+  turn:['上轮 · 回复完成','上轮','Turn','10.5','含等待和工具耗时','Includes waiting and tools','实时窗口结束后优先显示上轮均速。缓存命中率仍按整个会话计算。'],
+  last:['最近 · 请求回退','最近','Last','48.6','最近请求，含首字等待','Last request incl. first wait','缺少有效的上轮均速时，才使用最近一次有效请求的速度。'],
+  measuring:['正在测速','正在测速','Measuring…','','等待有效速度样本','Waiting for a sample','首个请求还没有可用样本。没有读数时隐藏速度和单位。'],
+  waiting:['等待测速','等待测速','Waiting','','等待回复完成','Waiting for a reply','尚未完成问答。真实计数为零时显示 0，未获得的数据用长横线。'],
+  timing:['等待有效计时','等待测速','Waiting','','等待可用的计时数据','Waiting for valid timing','有用量记录，但计时不完整。仅展示可计算的指标。'],
+  thread:['等待会话','等待会话','No thread','','等待识别本地会话','Select a local chat','当前页面没有本地会话，清空前一会话的读数。'],
+  loading:['正在补算','正在补算','Loading…','','正在补算…','Catching up…','回到会话时先隐藏顶栏读数，详情可保留本会话已核实的记录。'],
+  partial:['部分用量不可用','上轮','Turn','10.5','部分用量不可用','Partial usage','示例中会话缓存数据缺失。上轮的缓存命中率仍然有效。'],
+  error:['数据暂不可用','暂不可用','Unavailable','','数据暂不可用','Data unavailable','读取失败时停止动标，保留分组与占位，避免误读为零。'],
+  wide:['边界 · 长数字','实时','Live','≈999.9','近 3 秒，含预测值','3 s average with estimate','检查长速度、100.0% 和大额 Token 同时出现时的对齐。']
+};
+for (const [key, item] of Object.entries(states)) state.add(new Option(item[0],key));
+const dash = '—';
+function group(session, note, values) {
+  const labels = [t('平均速度','Average speed'),session?t('已完成问答','Completed turns'):t('末次请求','Final request'),
+    session?t('平均首字延迟','Avg. first token'):t('首字延迟','First token'), session?t('累计耗时','Total duration'):t('问答耗时','Turn duration'),t('缓存命中率','Cache hit rate'),
+    t('输入 Token','Input tokens'),t('输出 Token','Output tokens'),t('合计 Token','Total tokens')];
+  const title = session?t('整轮','Session'):t('上一轮','Last turn');
+  const cells = labels.map((label,i) => {
+    const value = values[i] ?? dash;
+    if (i<2) {
+      const unit = value===dash?'':(i===1 && session?t('轮',''):'tok/s');
+      return '<div><small>'+label+'</small><strong>'+value+'</strong>'+(unit?'<span class="unit">'+unit+'</span>':'')+'</div>';
+    }
+    if (i<5) return '<div class="metric"><span>'+label+'</span><b>'+value+'</b></div>';
+    return '<div><small>'+label+'</small><b>'+value+'</b></div>';
+  });
+  return '<section class="group"><div class="heading">'+title+'<small>'+note+'</small></div>'+
+    '<div class="pair">'+cells.slice(0,2).join('')+'</div><div class="rows">'+cells.slice(2,5).join('')+'</div><div class="tokens">'+cells.slice(5).join('')+'</div></section>';
+}
+function specimen(key,compact) {
+  const [,zh,en,speed,cnStatus,enStatus] = states[key];
+  const empty = ['thread','error'].includes(key);
+  const fresh = ['measuring','waiting','timing'].includes(key);
+  const wide = key==='wide';
+  const cache = empty || fresh || key==='partial' ? dash : wide?'100.0%':'94.2%';
+  const hit = key==='loading'?dash:cache;
+  const mode = t(zh,en);
+  const warning = ['partial','error'].includes(key);
+  const when = empty || fresh ? '' : ['turn','partial','last'].includes(key)?'10:24:36':'10:24:39';
+  const note = empty?'':fresh?t('暂无已完成问答','No completed turn'):t('10:24:36 完成','10:24:36');
+  const previous = empty || fresh ? [] : [key==='last'?null:'10.5','48.6','2.15 s',key==='last'?null:'20.00 s',wide?'100.0%':'90.8%','10K','210','10.21K'];
+  let session = ['28.9','12','1.51 s','835.60 s',cache,'1.25M','24.15K','1.27M'];
+  if (empty) session=[];
+  if (fresh) session=[null,'0',null,null,cache,'0','0','0'];
+  if (key==='timing') session=[null,'0',null,null,cache,'920','140','1.06K'];
+  if (wide) session=['999.9','12345','12.34 s','10000.00 s',cache,'989.99M','10M','999.99M'];
+  const meter = document.createElement('article');
+  meter.lang = english?'en':'zh-CN';
+  meter.className = ['meter',compact?'compact':'expanded',warning?'warning':'',speed?'':'missing'].join(' ');
+  const rate = speed?'<span>'+mode+'</span><strong class="'+(speed.length>=6?'long':'')+'">'+speed+'</strong><small>tok/s</small>':'<span class="empty">'+mode+'</span>';
+  meter.innerHTML = '<header>'+rate+'<em></em><span class="hit">'+t('缓存命中','Cache hit')+'</span><b class="'+(hit===dash?'missing':'')+'">'+hit+'</b></header>';
+  meter.firstElementChild.prepend($('nav .mark').cloneNode(true));
+  if (interactive || !compact) meter.insertAdjacentHTML('beforeend',group(false,note,previous)+group(true,t('当前会话累计','All activity'),session)+'<footer><span>'+t(cnStatus,enStatus)+'</span><time>'+when+'</time></footer>');
+  if (interactive) bindMeter(meter);
+  return meter;
+}
+// Same critically damped response as motion.go, including mid-flight reversal.
+function bindMeter(meter) {
+  let x=0, v=0, target=0, last=0, frame=0, grab=null;
+  const details = [...meter.children].slice(1);
+  meter.tabIndex=0;
+  meter.setAttribute('aria-label',t('悬浮速度计，按回车展开或收起','Speedbar. Press Enter to toggle.'));
+  const setOpen = open => {
+    target = Number(open);
+    details.forEach(el=>el.setAttribute('aria-hidden',!open));
+    if (!frame) {last=performance.now(); tick(last)}
+  };
+  function tick(now) {
+    if (!meter.isConnected) return;
+    const dt = (now-last)/1000, w=target?25:30;
+    const diff=x-target, slope=v+w*diff, decay=Math.exp(-w*dt);
+    x=target+(diff+slope*dt)*decay;
+    v=(v-w*slope*dt)*decay;
+    if (reduce.checked || (Math.abs(x-target)<.001 && Math.abs(v)<.04)) {x=target;v=0}
+    meter.style.height=Math.round(36+378*x)+'px';
+    last=now;
+    frame=(x!==target || v!==0)?requestAnimationFrame(tick):0;
+  }
+  details.forEach(el=>el.setAttribute('aria-hidden','true'));
+  meter.onpointerenter=e=>{if(e.pointerType==='mouse' && !grab) setOpen(true)};
+  meter.onpointerleave=e=>{if(e.pointerType==='mouse' && !grab) setOpen(false)};
+  meter.onkeydown=e=>{
+    if (['Enter',' ','Escape'].includes(e.key)) {e.preventDefault();setOpen(e.key!=='Escape' && !target)}
+  };
+  meter.onblur=()=>{if(!grab) setOpen(false)};
+  meter.onpointerdown=e=>{
+    if (e.button!==0) return;
+    meter.setPointerCapture(e.pointerId);
+    grab={x:e.clientX,y:e.clientY,left:meter.offsetLeft,top:meter.offsetTop};
+  };
+  meter.onpointermove=e=>{
+    if (!grab) return;
+    const dx=e.clientX-grab.x,dy=e.clientY-grab.y;
+    if (Math.hypot(dx,dy)<3) return;
+    meter.classList.add('drag');
+    const bounds=meter.parentElement;
+    meter.style.left=Math.max(8,Math.min(bounds.clientWidth-288,grab.left+dx))+'px';
+    meter.style.top=Math.max(48,Math.min(bounds.clientHeight-422,grab.top+dy))+'px';
+  };
+  meter.onlostpointercapture=e=>{
+    if (!meter.classList.contains('drag') && e.pointerType!=='mouse') setOpen(!target);
+    meter.classList.remove('drag'); grab=null;
+    if (e.pointerType==='mouse' && !meter.matches(':hover')) setOpen(false);
+  };
+  meter.ondblclick=()=>{meter.style.left='';meter.style.top=''};
+}
+const defaultGuide=$('#guide').textContent;
+function render() {
+  board.classList.toggle('interactive',interactive);
+  document.body.classList.toggle('sampling',['estimate','live','wide'].includes(state.value));
+  $('#explain').textContent=states[state.value][6];
+  $('#guide').textContent=interactive?'悬停或轻触展开，拖动调整位置，双击复位。键盘聚焦后按回车切换。':defaultGuide;
+  for(const stage of stages) {
+    stage.querySelectorAll('article').forEach(el=>el.remove());
+    stage.append(specimen(state.value,true));
+    if(!interactive) stage.append(specimen(state.value,false));
+  }
+  // Keep the current phase when a language or data change rebuilds the specimens.
+  const origin=$('nav .mark path').getAnimations()[0]?.startTime;
+  if (origin!=null) {
+    for (const path of board.querySelectorAll('.mark path')) {
+      for (const pulse of path.getAnimations()) pulse.startTime=origin;
+    }
+  }
+}
+function segment(id,change) {
+  const buttons = [...$(id).children];
+  buttons.forEach((btn,i)=>btn.onclick=()=>{
+    buttons.forEach(el=>el.setAttribute('aria-pressed',el===btn));
+    change(i===1);render();
+  });
+}
+segment('#language',on=>english=on);
+segment('#mode',on=>interactive=on);
+state.onchange=render;
+reduce.onchange=()=>document.body.classList.toggle('still',reduce.checked);
+function systemMotion(){reduce.disabled=reduce.checked=media.matches;reduce.onchange()}
+media.onchange=systemMotion;
+systemMotion();render();
+window.onresize=()=>{if(interactive)render()};
+const colors={surface:'浮窗底色',ink:'主要文字',muted:'辅助文字',accent:'动标与命中率',strip:'Token 底色',rule:'分隔线',outline:'外描边',warning:'数据异常'};
+for(const [key,label] of Object.entries(colors)) {
+  const pair=stages.map(s=>getComputedStyle(s).getPropertyValue('--'+key).trim());
+  $('#colors').insertAdjacentHTML('beforeend','<div><div class="swatch">'+pair.map(c=>'<i style="background:'+c+'"></i>').join('')+'</div><b>'+label+'</b><small>'+pair.join(' / ')+'</small></div>');
+}
+for (const [s,w,sample,label] of [[21,665,'10.5','分组主值'],[15,680,'≈52.3','顶栏速度'],[13,640,'1.27M','Token 读数'],[11,450,'首字延迟','辅助标签']]) {
+  $('#type').insertAdjacentHTML('beforeend','<div><div class="type" style="font-size:'+s+'px;font-weight:'+w+'">'+sample+'</div><b>'+label+'</b><small>'+s+' px / '+w+'</small></div>');
+}
+</script>
+</html>

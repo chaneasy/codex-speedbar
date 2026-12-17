@@ -2,14 +2,14 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Codex Speedbar adds a floating meter to the active Codex Desktop window. Check response speed and cache hits at a glance. Hover to compare generation speed with the full turn average, see time to first token, and review token totals across local chats.
+Codex Speedbar follows the selected local chat in Codex Desktop. Switch chats to see that conversation’s speed, cache hit rate and token totals. Hover to compare the last completed turn with the whole session.
 
-**Preview · `0.1.0-preview.4`** — Speedbar checks local records every three seconds while visible. It prefers **Gen**, falls back to **Turn** when generation timing is unavailable, and shows **Waiting** if neither rate can be calculated. Both rates describe completed work.
+**Preview · `0.2.0-preview.9`** — While visible, the meter checks for new records roughly every 500 ms. While live, the three strokes rise and brighten in sequence. With reduced motion enabled, the three bars stay still and hover transitions are instant. A live rate with `≈` includes an estimate. After the live window ends, the meter shows the last completed turn’s average speed, including waits and tools. It falls back to the last request speed when the turn average is unavailable.
 
 <p align="center">
-  <img src="docs/images/speedbar-en.png" width="258" alt="Expanded Speedbar showing an estimated 48.6 tokens per second and a 94.2% cache hit rate">
+  <img src="docs/images/speedbar-en.png" width="280" alt="Expanded Speedbar showing a live estimate of 52.3 tokens per second and a 94.2% cache hit rate">
   <br>
-  <sub>Expanded macOS view with sample data</sub>
+  <sub>Expanded macOS view with sample data · <a href="docs/images/speedbar-live.gif">Live icon animation</a></sub>
 </p>
 
 ## Install from GitHub
@@ -30,7 +30,7 @@ codex plugin marketplace add chaneasy/codex-speedbar
 | Windows · x64 | `codex plugin add codex-speedbar-windows@speedbar` |
 | Windows · ARM64 | `codex plugin add codex-speedbar-windows-arm64@speedbar` |
 
-**3. Open a new local chat** and bring Codex Desktop to the foreground. Look near the upper-right corner of the window. Send a text prompt and wait for the reply to finish. A dash (`—`) in the expanded view means that individual metric is unavailable.
+**3. Open a new local chat** and bring Codex Desktop to the foreground. Look in the upper-right corner of the display containing Codex. Send a text prompt and wait for the reply to finish. A dash (`—`) in the expanded view means that individual metric is unavailable.
 
 > The GitHub install and MCP startup have been checked on Apple silicon. Intel Mac and Windows builds still need desktop testing. The macOS binary has an ad hoc signature. The preview has no verified publisher certificate. Follow your system’s security policy if launch is blocked.
 
@@ -38,36 +38,39 @@ codex plugin marketplace add chaneasy/codex-speedbar
 
 | Action | Result |
 | --- | --- |
-| Hover | Compare both rates, first-token latency and turn duration above the cumulative token totals. |
-| Drag | Move the meter within the active window. |
-| Double-click | Restore the default position. |
+| Hover | The meter opens upward in the lower half of the screen and downward in the upper half. It folds back when the pointer leaves. Compare timing, cache hit rate and token counts for the last completed turn and the entire session. |
+| Open or save a file | The meter stays at the main window’s level and hides while a file dialog is detected. It returns when the dialog closes. |
+| Move Codex | By default, the meter stays in the upper-right corner of the display containing the largest part of the Codex window. |
+| Drag the meter | Drag across displays and release to save the display and position across restarts. If that display disconnects, the meter temporarily uses the default corner. |
+| Double-click the meter | Clear the saved position and return to the upper-right corner of the display containing Codex. |
 | Switch apps or minimize Codex | Hide the meter and pause sampling. On return, it catches up from available local records. |
 
 ### What the numbers mean
 
-- **Gen** estimates the most recent text response’s output per second of generation, including reasoning once. It excludes tool time. For example, 100 tokens in two seconds gives `≈50.0 tok/s`.
-- **Turn** divides output tokens for the entire turn by its full duration, including initial waiting and tool execution. For example, 210 tokens over 20 seconds gives `10.5 tok/s`. Speedbar uses the logged turn total or, when the complete turn was observed, sums distinct responses. A turn that spans startup may have a reported speed even if its earlier usage is excluded from the counters below.
-- **Time to first token** and **Turn duration** use the timestamps reported by Codex for that same turn. The first-token delay is already included in the duration. It is never subtracted to estimate generation speed.
-- **Cache** is the total cached input divided by total input. Larger requests have proportionally more weight. The meter shows `—` when the ratio is unknown.
-- **Total tokens** equals input plus output. Cached tokens are already included in input. Usage counts each response ID once across recognized desktop chats and subagents, even when no speed can be calculated.
+- **Live** averages the last three seconds. Each completed request contributes output in proportion to its overlap with that window. Parallel subagent rates add up. During generation the estimate uses the last three measured requests from that agent within ten minutes, dividing total output by total time. Without those samples it uses up to ten requests from the past 30 minutes in this chat, preferring the same model. With no samples it waits. Estimates never change token totals.
+- **Last request** divides output by the main chat’s request duration, including the first-token wait. A tool result resets the next request’s start. Durations under 500 ms use a 500 ms minimum. Missing, reversed or over-15-minute intervals count only toward usage. Output includes reasoning once.
+- **Last turn** keeps the last completed main-thread turn visible while a new turn runs or is canceled. Average speed divides that turn’s output by its full duration, including waiting and tools. Final request speed, first-token latency, duration, cache hit rate and tokens all refer to that same turn.
+- **Session** includes recorded usage and cache hits from the whole local chat, including work in progress and linked subagents. Turn count, mean first-token latency, cumulative duration and average speed use completed main-thread turns. Speed divides total timed output by the corresponding total duration, excluding idle gaps between turns.
+- **Cache hit rate** divides cached input by input for each section. **Total tokens** adds input and output. Input already includes cached tokens. Counts use K (thousands) and M (millions) with up to two decimal places. Rounding happens after summing the exact counts. Missing metrics show `—`.
 
-The window determines **where** the meter appears. Another chat can supply the latest sample. Switching windows keeps the totals. A new meter process starts a new count and skips usage it cannot separate from activity before startup.
+The rates follow sections 3.3, 4.2, 6.2 and 6.3 of the [Agent Speed measurement specification](https://github.com/zoefix/agent-speed/blob/main/spec/METRICS.md). All reference samples stay within this chat and its subagents.
 
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
 | No meter | Run `codex plugin list --marketplace speedbar --json`. Check that the matching plugin is installed and enabled. Open a new local chat or restart Codex Desktop if the plugin list has not refreshed. |
-| Waiting | Hover to check the sample time. Try a new text-only reply and wait for completion. Missing timing data can leave the rates blank while usage still updates. |
-| Turn appears instead of Gen | Zero-duration items, incomplete timestamps or tool calls can prevent a generation estimate. The meter then uses the entire turn if possible. A reading of `1.2k` means 1,200 tokens per second. |
-| Partial usage or missing data | Check that the desktop app and plugin use the same local `CODEX_HOME`. Older log formats, compressed files and individual records over 8 MiB can leave gaps. |
-| The meter follows the wrong window | Bring the intended window forward and close overlapping dialogs. The Windows build matches the foreground executable name. |
+| No thread | Select a local conversation. An empty chat or an unrecognized route has no data. The meter never falls back to global usage. |
+| Measuring or waiting | Wait for a completed request to establish a baseline. If request timing is unavailable, the meter can still show the turn average. |
+| Delay after switching | The desktop app needs time to save its last route. Multiple windows, temporary chats and special pages can leave that route pointing to a previous selection. |
+| Partial usage or unavailable data | Use the same `CODEX_HOME` as the desktop app. Changes to internal schemas, missing logs, compressed files and individual records over 8 MiB can leave gaps. |
+| The meter disappears after switching windows | Bring the intended window forward and close overlapping dialogs. The Windows build matches the foreground executable name. |
 
 ## Privacy and verification
 
-Speedbar reads uncompressed `rollout-*.jsonl` files under `sessions` and `archived_sessions` in `CODEX_HOME` (default `~/.codex`). Raw records can contain private text. They pass through memory while the reader extracts timing, counts, event types and identifiers for deduplication. It skips message text, tool arguments and tool results. The meter writes no usage history and makes no external network requests.
+Speedbar opens `.codex-global-state.sqlite` and `state_5.sqlite` read-only to resolve the current account’s local route and related log paths. It reads uncompressed `rollout-*.jsonl` files under `sessions` and `archived_sessions` in `CODEX_HOME` (default `~/.codex`). Raw records can contain private text. They pass through memory while the reader extracts timing, counts, event types, models and identifiers for deduplication. It skips message text, tool arguments and tool results. The meter writes no usage history and makes no external network requests.
 
-The plugin uses foreground app identity and window bounds for positioning. It does not capture screen pixels or modify Codex. Codex starts the local process through MCP. The process exposes no model tools or resources.
+The plugin uses foreground app and window information to decide when to show the meter and which display to use by default. After a drag, it saves only a display identifier and position offsets in `Codex Speedbar/position.json` under the user configuration directory. Double-clicking the meter deletes this file. It does not capture screen pixels or modify Codex. Codex starts the local process through MCP. The process exposes no model tools or resources.
 
 The [checksum list](SHA256SUMS.txt) covers the [native executables](plugins/). In a checkout of the same revision, run `shasum -a 256 -c SHA256SUMS.txt` on macOS or compare `Get-FileHash -Algorithm SHA256 .\plugins\*\bin\speedbar.exe` with the list on Windows. Matching hashes confirm file integrity. They do not establish who built the files.
 
