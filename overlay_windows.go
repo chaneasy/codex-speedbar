@@ -123,7 +123,8 @@ const (
 	defaultGap     = 16
 	panelWidth     = 280
 	compactHeight  = 36
-	sectionHeight  = 174
+	stripTop       = 80 + (metricCount-2)*17
+	sectionHeight  = stripTop + 43
 	expandedHeight = compactHeight + 2*sectionHeight + 30
 )
 
@@ -351,17 +352,17 @@ func paintBar(h uintptr) {
 		}
 		for i, name := range group.labels[2:] {
 			top := y + 74 + int32(i)*17
-			label(name, 14, top, 132, 17, muted, unit, left)
-			label(group.values[i+2], 146, top, 120, 17, ink, detail, right)
+			label(name, 14, top, 158, 17, muted, unit, left)
+			label(group.values[i+2], 172, top, 94, 17, ink, detail, right)
 		}
-		fill(10, y+131, 260, 36, 7, strip)
+		fill(10, y+stripTop, 260, 36, 7, strip)
 		for i, name := range tokens {
 			x, end := int32(10+(260*i+1)/3), int32(10+(260*(i+1)+1)/3)
 			if i > 0 {
-				fill(x, y+135, 1, 28, 0, rule)
+				fill(x, y+stripTop+4, 1, 28, 0, rule)
 			}
-			label(name, x+2, y+134, end-x-4, 14, muted, caption, center)
-			label(group.tokens[i], x+2, y+148, end-x-4, 16, ink, bold, center)
+			label(name, x+2, y+stripTop+3, end-x-4, 14, muted, caption, center)
+			label(group.tokens[i], x+2, y+stripTop+17, end-x-4, 16, ink, bold, center)
 		}
 	}
 	fill(10, expandedHeight-30, 260, 1, 0, rule)

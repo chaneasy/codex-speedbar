@@ -40,9 +40,14 @@ type event struct {
 			Total *counts `json:"total_token_usage"`
 			Last  *counts `json:"last_token_usage"`
 		} `json:"info"`
-		TurnUsage  counts `json:"turn_token_usage"`
-		Duration   *int64 `json:"duration_ms"`
-		FirstToken *int64 `json:"time_to_first_token_ms"`
+		TurnUsage   counts `json:"turn_token_usage"`
+		Duration    *int64 `json:"duration_ms"`
+		FirstToken  *int64 `json:"time_to_first_token_ms"`
+		StartedMS   int64  `json:"started_at_ms"`
+		CompletedMS int64  `json:"completed_at_ms"`
+		Item        struct {
+			Type string `json:"type"`
+		} `json:"item"`
 	} `json:"payload"`
 }
 
@@ -50,6 +55,7 @@ type Snapshot struct {
 	Input, Output, Cached                         int64
 	Samples                                       int
 	CacheUnknown                                  bool
+	CacheInput                                    int64
 	LiveTPS                                       float64
 	Estimated, Generating                         bool
 	LastTPS                                       *float64
@@ -68,6 +74,7 @@ type stream struct {
 	round                                roundTotals
 	pending, inFlight, lastLine, lastEnd int64
 	streaming                            bool
+	generation                           generationWindow
 }
 
 // The current round is mutable. Publish the previous round only at task_complete.
@@ -75,21 +82,26 @@ type stream struct {
 type roundTotals struct {
 	id                                string
 	started, incomplete, cacheUnknown bool
-	input, output, cached             int64
+	input, output, cached, cacheInput int64
 	reported                          counts
-	requestTPS                        *float64
+	requestTPS, decodeTPS             *float64
+	requests, decodes                 throughput
 }
 
 type completedTurn struct {
-	At                       int64
-	Input, Output, Cached    *int64
-	TPS, RequestTPS          *float64
-	DurationMS, FirstTokenMS *int64
+	At                         int64
+	Input, Output, Cached      *int64
+	TPS, RequestTPS, DecodeTPS *float64
+	Requests                   throughput
+	CacheInput                 *int64
+	PartialCache               bool
+	DurationMS, FirstTokenMS   *int64
 }
 
 type turnHistory struct {
 	Completed, Latencies               int64
 	TimedOutput, TimedMS, FirstTokenMS int64
+	Requests, Decodes                  throughput
 }
 
 func (r roundTotals) count(reported *int64, observed int64) *int64 {
@@ -108,20 +120,28 @@ func (r roundTotals) count(reported *int64, observed int64) *int64 {
 func (s *stream) endTurn(a *panel, e event) {
 	p, r := e.P, s.round
 	s.round = roundTotals{}
+	s.generation = generationWindow{}
 	s.pending, s.inFlight, s.streaming = 0, 0, false
 	if !s.root || p.Type != "task_complete" || r.output == 0 {
 		return
 	}
 	last := completedTurn{
-		At: e.Time.UnixMilli(), RequestTPS: r.requestTPS,
+		At: e.Time.UnixMilli(), RequestTPS: r.requestTPS, DecodeTPS: r.decodeTPS, Requests: r.requests,
 		Input: r.count(r.reported.Input, r.input), Output: r.count(r.reported.Output, r.output),
 	}
 	if !r.cacheUnknown || r.reported.Cached != nil {
 		last.Cached = r.count(r.reported.Cached, r.cached)
 	}
-	if last.Cached != nil && (last.Input == nil || *last.Cached > *last.Input) {
-		last.Cached = nil
+	last.CacheInput = last.Input
+	// A reported turn total can fill gaps. Otherwise keep numerator and
+	// denominator restricted to exactly the same observed requests.
+	if last.Cached == nil || last.Input == nil || *last.Cached > *last.Input ||
+		(r.reported.Cached == nil && *last.Input != r.cacheInput) {
+		last.Cached, last.CacheInput = &r.cached, &r.cacheInput
+		last.PartialCache = true
 	}
+	a.History.Requests.add(r.requests)
+	a.History.Decodes.add(r.decodes)
 	a.History.Completed++
 	if p.Duration != nil && *p.Duration > 0 {
 		last.DurationMS = p.Duration
@@ -149,7 +169,8 @@ func (s *stream) gap(a *panel) {
 	a.Partial = true
 	s.round.incomplete = true
 	s.round.reported = counts{}
-	s.round.requestTPS = nil
+	s.round.requestTPS, s.round.decodeTPS = nil, nil
+	s.generation = generationWindow{}
 	s.pending, s.inFlight, s.streaming = 0, 0, false
 }
 
@@ -176,6 +197,9 @@ func (s *stream) ingest(b []byte, a *panel) {
 		case p.Type == "agent_message" && p.Recipient == s.agentPath && !s.streaming:
 			s.pending = at
 		case p.Type == "reasoning", strings.HasSuffix(p.Type, "_call"), p.Type == "message" && p.Role == "assistant":
+			if strings.HasSuffix(p.Type, "_call") {
+				s.generation.invalid = true
+			}
 			s.streaming = true
 			s.inFlight = s.pending
 			if s.inFlight == 0 {
@@ -183,7 +207,12 @@ func (s *stream) ingest(b []byte, a *panel) {
 			}
 		}
 	case "event_msg":
+		if p.Type != "task_started" && p.Turn != "" && s.round.id != "" && p.Turn != s.round.id {
+			return
+		}
 		switch p.Type {
+		case "item_completed":
+			s.generation.observe(p.Item.Type, p.StartedMS, p.CompletedMS, at, s.pending)
 		case "task_started":
 			if !s.round.started || p.Turn != s.round.id {
 				s.round = roundTotals{id: p.Turn, started: true}
@@ -192,20 +221,20 @@ func (s *stream) ingest(b []byte, a *panel) {
 			s.input(at)
 		case "user_message":
 			s.input(at)
+		case "stream_error":
+			s.retry(at)
 		case "task_complete", "turn_aborted":
-			if p.Turn == "" || s.round.id == "" || p.Turn == s.round.id {
-				s.endTurn(a, e)
-			}
+			s.endTurn(a, e)
 		case "token_count":
-			if s.modern {
-				if s.streaming {
-					s.pending, s.inFlight, s.streaming = at, 0, false
+			// A stream ended without new usage. Discard its timing even on
+			// the first attempt, before the first token_usage_record arrives.
+			if s.modern || p.Info == nil {
+				if s.streaming || s.generation.first != 0 {
+					s.retry(at)
 				}
 				return
 			}
-			if p.Info != nil {
-				s.legacy(a, e)
-			}
+			s.legacy(a, e)
 		}
 	case "token_usage_record":
 		s.modern = true
@@ -223,9 +252,16 @@ func (s *stream) ingest(b []byte, a *panel) {
 
 func (s *stream) input(at int64) {
 	if !s.streaming {
+		s.generation = generationWindow{}
 		s.pending, s.inFlight = at, at
 	}
 }
+
+func (s *stream) retry(at int64) {
+	s.generation = generationWindow{}
+	s.pending, s.inFlight, s.streaming = at, 0, false
+}
+
 func (s *stream) usageKey(kind string, n int64) digest {
 	return key(kind + string(s.thread[:]) + strconv.FormatInt(n, 10))
 }
@@ -240,6 +276,9 @@ func (s *stream) legacy(a *panel, e event) {
 	c := last
 	if prev := s.previous; prev != nil {
 		if *total.Total == *prev.Total {
+			if s.streaming || s.generation.first != 0 {
+				s.retry(e.Time.UnixMilli())
+			}
 			return
 		}
 		reset := *total.Total < *prev.Total
@@ -280,6 +319,8 @@ func (s *stream) record(a *panel, e event, id digest, c counts) {
 	}
 	a.seen[id] = struct{}{}
 	start, end := s.pending, e.Time.UnixMilli()
+	window := s.generation
+	s.generation = generationWindow{}
 	s.pending, s.inFlight, s.streaming, s.lastEnd = end, 0, false, end
 	if e.P.Turn != "" && s.round.id != "" && e.P.Turn != s.round.id {
 		s.round = roundTotals{id: e.P.Turn}
@@ -295,6 +336,8 @@ func (s *stream) record(a *panel, e event, id digest, c counts) {
 	a.Output += *c.Output
 	a.Samples++
 	if validCount(c.Cached) && *c.Cached <= *c.Input {
+		a.CacheInput += *c.Input
+		s.round.cacheInput += *c.Input
 		a.Cached += *c.Cached
 		s.round.cached += *c.Cached
 	} else {
@@ -302,21 +345,28 @@ func (s *stream) record(a *panel, e event, id digest, c counts) {
 		s.round.cacheUnknown = true
 	}
 	if s.root {
-		s.round.requestTPS = nil
+		s.round.requestTPS, s.round.decodeTPS = nil, nil
 		a.LastTPS, a.LastAt = nil, 0
 	}
 	// End-to-end timing includes the first-token wait. Tool return events
 	// overwrite pending, so time spent executing the tool is excluded.
-	if start == 0 || end < start || end-start > 900_000 {
+	if start == 0 || end < start || end-start > 900_000 || *c.Output == 0 {
 		return
 	}
 	r := measurement{agent: s.thread, model: s.model, start: min(start, end-500), end: end, output: *c.Output}
 	if end >= a.keepFrom {
 		a.recent = append(a.recent, r)
 	}
-	if s.root && r.output > 0 {
+	if s.root {
 		rate := r.speed()
 		a.LastTPS, a.LastAt = &rate, end
 		s.round.requestTPS = &rate
+		if end > start {
+			s.round.requests.add(throughput{r.output, end - start, 1})
+		}
+		if sample := window.sample(c, start, end); sample.ms > 0 {
+			s.round.decodeTPS = sample.rate()
+			s.round.decodes.add(sample)
+		}
 	}
 }

@@ -172,7 +172,7 @@ func TestIncrementalLargeWriteAndArchive(t *testing.T) {
 }
 func TestInvalidSamplesAndOversize(t *testing.T) {
 	s := single(t, strings.Repeat("x", maxLine+1)+"\n"+start(1000)+usage(5000, "bad", -1, 20, 40, 0)+usage(6000, "", 300, 20, 40, 0)+usage(7000, "badcache", 20, 50, 40, 0), 8000)
-	if s.Input != 320 || !s.Partial || !s.CacheUnknown || format(s, false).cache != "—" {
+	if s.Input != 320 || !s.Partial || !s.CacheUnknown || format(s, false).cache != "6.7%" {
 		t.Fatal(s)
 	}
 }

@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const version = "0.2.0-preview.9"
+const version = "0.2.0"
 
 type obj = map[string]any
 type request struct {
@@ -115,10 +115,12 @@ func (v view) iconBars(ms int64, reducedMotion bool) [3]float64 {
 	return [3]float64{height(0), height(8), height(4)}
 }
 
+const metricCount = 7
+
 type section struct {
 	title, note string
-	labels      [5]string
-	values      [5]string
+	labels      [metricCount]string
+	values      [metricCount]string
 	tokens      [3]string
 }
 
@@ -161,6 +163,13 @@ func rateText(rate *float64) string {
 		return "—"
 	}
 	return strings.TrimPrefix(compactRate(*rate), "≈") + " tok/s"
+}
+
+func decodeText(rate *float64) string {
+	if rate == nil {
+		return "—"
+	}
+	return "≈" + rateText(rate)
 }
 
 func tokenRow(in, out *int64) [3]string {
@@ -239,19 +248,22 @@ func format(s Snapshot, zh bool) view {
 		return en
 	}
 	v := view{mode: label("Waiting", "等待测速"), speed: "—", cache: "—", status: label("Waiting for a reply", "等待回复完成")}
-	empty := [5]string{"—", "—", "—", "—", "—"}
+	empty := [metricCount]string{"—", "—", "—", "—", "—", "—", "—"}
+	turnRate, requestRate := label("Turn avg.", "问答均速"), label("Request avg.", "请求均速")
 	v.previous = section{
 		title: label("Last turn", "上一轮"), note: label("No completed turn", "暂无已完成问答"),
-		labels: [5]string{
-			label("Average speed", "平均速度"), label("Final request", "末次请求"),
+		labels: [metricCount]string{
+			turnRate, label("Final request", "末次请求"),
+			requestRate, label("Final decode", "末次生成速度"),
 			label("First token", "首字延迟"), label("Turn duration", "问答耗时"), label("Cache hit rate", "缓存命中率"),
 		},
 		values: empty, tokens: tokenRow(nil, nil),
 	}
 	v.session = section{
 		title: label("Session", "整轮"), note: label("All activity", "当前会话累计"),
-		labels: [5]string{
-			label("Average speed", "平均速度"), label("Completed turns", "已完成问答"),
+		labels: [metricCount]string{
+			turnRate, label("Completed turns", "已完成问答"),
+			requestRate, label("Avg. decode", "生成均速"),
 			label("Avg. first token", "平均首字延迟"), label("Total duration", "累计耗时"), label("Cache hit rate", "缓存命中率"),
 		},
 		values: empty, tokens: tokenRow(nil, nil),
@@ -270,26 +282,37 @@ func format(s Snapshot, zh bool) view {
 	last, h := s.Previous, s.History
 	if last.At > 0 {
 		v.previous.note = time.UnixMilli(last.At).Local().Format("15:04:05") + label("", " 完成")
-		v.previous.values = [5]string{
-			rateText(last.TPS), rateText(last.RequestTPS), seconds(last.FirstTokenMS),
-			seconds(last.DurationMS), hitRate(last.Input, last.Cached),
+		v.previous.values = [metricCount]string{
+			rateText(last.TPS), rateText(last.RequestTPS), rateText(last.Requests.rate()), decodeText(last.DecodeTPS),
+			seconds(last.FirstTokenMS), seconds(last.DurationMS), hitRate(last.CacheInput, last.Cached),
+		}
+		if last.PartialCache {
+			v.previous.labels[6] = label("Cache hit (partial)", "缓存命中率（部分）")
 		}
 		v.previous.tokens = tokenRow(last.Input, last.Output)
 	}
-	if !s.CacheUnknown {
-		v.cache = hitRate(&s.Input, &s.Cached)
+	cacheInput := s.Input
+	if s.CacheUnknown {
+		cacheInput = s.CacheInput
+		v.session.labels[6] = label("Cache hit (partial)", "缓存命中率（部分）")
 	}
+	v.cache = hitRate(&cacheInput, &s.Cached)
 	v.session.tokens = tokenRow(&s.Input, &s.Output)
 	v.session.values[1] = fmt.Sprintf("%d", h.Completed) + label("", " 轮")
-	v.session.values[4] = v.cache
+	v.session.values[2] = rateText(h.Requests.rate())
+	v.session.values[3] = decodeText(h.Decodes.rate())
+	if h.Requests.samples > 0 {
+		v.session.labels[3] += fmt.Sprintf(" (%d/%d)", h.Decodes.samples, h.Requests.samples)
+	}
+	v.session.values[6] = v.cache
 	if h.TimedMS > 0 {
 		avg := float64(h.TimedOutput) * 1000 / float64(h.TimedMS)
 		v.session.values[0] = rateText(&avg)
-		v.session.values[3] = seconds(&h.TimedMS)
+		v.session.values[5] = seconds(&h.TimedMS)
 	}
 	if h.Latencies > 0 {
 		avg := h.FirstTokenMS / h.Latencies
-		v.session.values[2] = seconds(&avg)
+		v.session.values[4] = seconds(&avg)
 	}
 	shownAt := s.LastAt
 	switch {
@@ -326,9 +349,12 @@ func format(s Snapshot, zh bool) view {
 		v.mode = label("Loading…", "正在补算")
 		v.speed, v.cache = "—", "—"
 		v.status = label("Catching up…", "正在补算…")
-	case s.Partial || s.CacheUnknown:
+	case s.Partial:
 		v.warning = true
 		v.status = label("Partial usage", "部分用量不可用")
+	case s.CacheUnknown || last.PartialCache:
+		v.warning = true
+		v.status = label("Incomplete cache data", "部分缓存数据缺失")
 	case !s.Generating && s.Samples > 0 && v.speed == "—":
 		v.status = label("Waiting for valid timing", "等待可用的计时数据")
 	}

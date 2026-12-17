@@ -18,7 +18,7 @@ func TestRequestAndTurnAreIndependent(t *testing.T) {
 	second := turnUsage(9900, "r2", 60, 100)
 	data := start(1) + record(1000, "response_item", obj{"type": "function_call"}) + first + first + toolResult(9100) + item("AgentMessage", 9850, 9850) + second + first + finish(10001, 10000, 600)
 	v := format(single(t, data, 14000), false)
-	if v.mode != "Turn" || v.speed != "10.0" || v.previous.values[1] != "75.0 tok/s" || v.previous.values[0] != "10.0 tok/s" || v.session.tokens[1] != "100" || v.previous.values[2] != "0.60 s" {
+	if v.mode != "Turn" || v.speed != "10.0" || v.previous.values[1] != "75.0 tok/s" || v.previous.values[0] != "10.0 tok/s" || v.session.tokens[1] != "100" || v.previous.values[4] != "0.60 s" {
 		t.Fatal(v)
 	}
 }
@@ -42,7 +42,7 @@ func TestBadDurationsAndCancelledTurns(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := format(single(t, turnUsage(2000, "r1", 20, 20)+tc.completion, 6000), false)
-			if v.speed != tc.rate || v.previous.values[2] != tc.latency {
+			if v.speed != tc.rate || v.previous.values[4] != tc.latency {
 				t.Fatal(v)
 			}
 		})
@@ -59,7 +59,7 @@ func TestCompletedTurnAndSession(t *testing.T) {
 	}
 	put(t, dir, "a", finish(2001, 2000, 100))
 	first := poll(2200).previous
-	if first.title != "上一轮" || first.tokens != [3]string{"1K", "100", "1.1K"} || first.values != [5]string{"50.0 tok/s", "100.0 tok/s", "0.10 s", "2.00 s", "90.0%"} {
+	if first.title != "上一轮" || first.tokens != [3]string{"1K", "100", "1.1K"} || first.values != [7]string{"50.0 tok/s", "100.0 tok/s", "100.0 tok/s", "—", "0.10 s", "2.00 s", "90.0%"} {
 		t.Fatal(first)
 	}
 	// Long pause between turns. Progress changes the cumulative display only.
@@ -69,10 +69,10 @@ func TestCompletedTurnAndSession(t *testing.T) {
 	}
 	put(t, dir, "a", toolResult(63000)+usage(67000, "third", 500, 300, 90, 0)+finish(68000, 8000, 500)+finish(68000, 8000, 500))
 	v := poll(70000)
-	if v.previous.values != [5]string{"12.5 tok/s", "22.5 tok/s", "0.50 s", "8.00 s", "50.0%"} || v.previous.tokens != [3]string{"1K", "100", "1.1K"} {
+	if v.previous.values != [7]string{"12.5 tok/s", "22.5 tok/s", "20.0 tok/s", "—", "0.50 s", "8.00 s", "50.0%"} || v.previous.tokens != [3]string{"1K", "100", "1.1K"} {
 		t.Fatal(v.previous)
 	}
-	if v.session.title != "整轮" || v.session.values != [5]string{"20.0 tok/s", "2 轮", "0.30 s", "10.00 s", "70.0%"} || v.session.tokens != [3]string{"2K", "200", "2.2K"} {
+	if v.session.title != "整轮" || v.session.values != [7]string{"20.0 tok/s", "2 轮", "33.3 tok/s", "—", "0.30 s", "10.00 s", "70.0%"} || v.session.tokens != [3]string{"2K", "200", "2.2K"} {
 		t.Fatal(v.session)
 	}
 	put(t, dir, "a", start(71000)+usage(72000, "cancel", 200, 0, 10, 0)+record(72100, "event_msg", obj{"type": "turn_aborted", "turn_id": "t"}))
@@ -84,7 +84,7 @@ func TestCompletedTurnAndSession(t *testing.T) {
 func TestReportedTurnAndMissingCache(t *testing.T) {
 	row := record(2000, "token_usage_record", obj{"turn_id": "t", "response_id": "r", "usage": obj{"input_tokens": 100, "output_tokens": 10}, "turn_token_usage": obj{"input_tokens": 1000, "cached_input_tokens": 630, "output_tokens": 50}})
 	v := format(single(t, row+finish(3000, 2500, 200), 7000), false)
-	if v.previous.tokens != [3]string{"1K", "50", "1.05K"} || v.previous.values[4] != "63.0%" || v.session.values[4] != "—" || v.session.tokens[0] != "100" {
+	if v.previous.tokens != [3]string{"1K", "50", "1.05K"} || v.previous.values[6] != "63.0%" || v.session.values[6] != "—" || v.session.tokens[0] != "100" {
 		t.Fatal(v)
 	}
 }

@@ -6,7 +6,8 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <ColorSync/ColorSync.h>
 
-enum { sectionHeight = 174, fieldsPerSection = 15, valueCount = 5 + 2 * fieldsPerSection };
+enum { detailRows = 5, stripTop = 80 + detailRows * 17, sectionHeight = stripTop + 43,
+       fieldsPerSection = 6 + 2 * detailRows + 3, valueCount = 5 + 2 * fieldsPerSection };
 static const CGFloat width = 280, compact = 36, detail = 36 + 2 * sectionHeight + 30;
 static NSPanel *bar;
 static CADisplayLink *displayLink API_AVAILABLE(macos(14.0));
@@ -192,18 +193,18 @@ static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BO
             text(v[base+2+col*2],x,y+37,113,11,normal,muted,left,nil);
             text(v[base+3+col*2],x,y+58,113,21,bold,ink,left,muted);
         }
-        for (int row=0; row<3; row++) {
+        for (int row=0; row<detailRows; row++) {
             CGFloat mid=y+82.5+row*17;
-            text(v[base+6+row*2],14,mid,132,11.5,normal,muted,left,nil);
-            text(v[base+7+row*2],146,mid,120,12,medium,ink,right,nil);
+            text(v[base+6+row*2],14,mid,158,11.5,normal,muted,left,nil);
+            text(v[base+7+row*2],172,mid,94,12,medium,ink,right,nil);
         }
         [strip setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(10,y+131,260,36) xRadius:7 yRadius:7] fill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(10,y+stripTop,260,36) xRadius:7 yRadius:7] fill];
         for (int col=0; col<3; col++) {
             CGFloat x=10+round(260*col/3.0), end=10+round(260*(col+1)/3.0);
-            if (col) { [rule setFill]; NSRectFill(NSMakeRect(x,y+135,1,28)); }
-            text(tokens[col],x+2,y+141,end-x-4,10,normal,muted,center,nil);
-            text(v[base+12+col],x+2,y+156,end-x-4,13,bold,ink,center,nil);
+            if (col) { [rule setFill]; NSRectFill(NSMakeRect(x,y+stripTop+4,1,28)); }
+            text(tokens[col],x+2,y+stripTop+10,end-x-4,10,normal,muted,center,nil);
+            text(v[base+fieldsPerSection-3+col],x+2,y+stripTop+25,end-x-4,13,bold,ink,center,nil);
         }
     }
     CGFloat footer=first+2*sectionHeight;

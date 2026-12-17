@@ -70,12 +70,12 @@ func selfTest() {
 	var dark, up C.int
 	var reduced bool
 	zh, expanded := C.int(1), C.double(1)
-	requestRate, turn := 48.6, 10.5
+	requestRate, turn, decode := 48.6, 10.5, 62.4
 	first, duration := int64(2150), int64(20000)
 	input, output, cached := int64(10000), int64(210), int64(9080)
 	sample := Snapshot{LastAt: 1, Input: 1250000, Cached: 1177500, Output: 24150, Samples: 42,
-		Previous: completedTurn{At: 1, TPS: &turn, RequestTPS: &requestRate, DurationMS: &duration, FirstTokenMS: &first, Input: &input, Output: &output, Cached: &cached},
-		History:  turnHistory{Completed: 12, Latencies: 12, FirstTokenMS: 18120, TimedOutput: 24150, TimedMS: 835600}}
+		Previous: completedTurn{At: 1, TPS: &turn, RequestTPS: &requestRate, DecodeTPS: &decode, Requests: throughput{210, 6034, 3}, CacheInput: &input, DurationMS: &duration, FirstTokenMS: &first, Input: &input, Output: &output, Cached: &cached},
+		History:  turnHistory{Completed: 12, Latencies: 12, FirstTokenMS: 18120, TimedOutput: 24150, TimedMS: 835600, Requests: throughput{24150, 610000, 42}, Decodes: throughput{12120, 200000, 12}}}
 	for _, arg := range os.Args[2:] {
 		switch arg {
 		case "up":
@@ -85,7 +85,7 @@ func selfTest() {
 		case "reduced":
 			reduced = true
 		case "partial":
-			sample.CacheUnknown = true
+			sample.CacheUnknown, sample.CacheInput = true, 1200000
 		case "error":
 			sample = Snapshot{Unavailable: true}
 		case "wide":
