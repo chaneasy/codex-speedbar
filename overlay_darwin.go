@@ -8,8 +8,8 @@ package main
 void setupBar(void);
 int tickBar(int direct);
 int isChinese(void);
-void showValues(const char*,const char*,const char*,const char*,const char*,const char*,const char*);
-void drawFixture(void);
+void showValues(char **fields, int count);
+void drawFixture(int chinese, int expanded);
 */
 import "C"
 import (
@@ -39,17 +39,39 @@ func claim() bool {
 }
 func display(v view) {
 	var fields []*C.char
-	for _, s := range []string{v.speed, v.cache, v.when, v.input, v.output, v.total, v.status} {
+	rows := v.details()
+	for _, s := range append([]string{v.mode, v.speed, v.cache, v.status, v.when}, rows[:]...) {
 		c := C.CString(s)
 		defer C.free(unsafe.Pointer(c))
 		fields = append(fields, c)
 	}
-	C.showValues(fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6])
+	C.showValues(&fields[0], C.int(len(fields)))
 }
 func selfTest() {
 	C.setupBar()
-	display(view{"≈48.6", "94.2%", "10:24:36", "128500", "12300", "140800", "仅完成后更新"})
-	C.drawFixture()
+	zh, expanded := C.int(1), C.int(1)
+	generation, turn := 48.6, 10.5
+	first, duration := int64(2150), int64(20000)
+	sample := Snapshot{LastAt: 1, TurnTPS: &turn, DurationMS: &duration, FirstTokenMS: &first, Input: 10000, Cached: 9420, Output: 210, Samples: 1}
+	for _, arg := range os.Args[2:] {
+		switch arg {
+		case "en":
+			zh = 0
+		case "compact":
+			expanded = 0
+		case "generation":
+			sample.LastTPS = &generation
+			first = 1200
+		case "waiting":
+			sample = Snapshot{}
+		}
+	}
+	v := format(sample, zh == 1)
+	if sample.LastAt > 0 {
+		v.when = "10:24:36"
+	}
+	display(v)
+	C.drawFixture(zh, expanded)
 }
 func runOverlay(s *sampler, done <-chan struct{}, direct bool) {
 	C.setupBar()

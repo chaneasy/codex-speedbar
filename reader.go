@@ -185,6 +185,7 @@ func (a *panel) consume(root *os.Root, name string, stat os.FileInfo, budget *in
 		if len(b) == 0 {
 			a.Partial = true
 			c.stream.window.invalid = true
+			c.stream.round.incomplete = true
 			continue
 		}
 		c.stream.ingest(b, a)

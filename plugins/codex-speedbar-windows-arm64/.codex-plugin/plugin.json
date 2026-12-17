@@ -1,6 +1,6 @@
 {
   "name": "codex-speedbar-windows-arm64",
-  "version": "0.1.0-preview.3",
+  "version": "0.1.0-preview.4",
   "description": "A floating readout for the latest completed response and cache hits in Codex Desktop on Windows ARM64.",
   "mcpServers": "./.mcp.json",
   "interface": {

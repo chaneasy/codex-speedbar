@@ -115,17 +115,17 @@ func TestZeroDurationItemsAreNotAClock(t *testing.T) {
 			if s.LastTPS != nil || s.LastAt != 0 || s.Input != 1000 || s.Cached != 990 || s.Output != 200 || s.Samples != 1 {
 				t.Fatalf("invalid timing should affect speed only: %+v", s)
 			}
-			if v := format(s, true); v.speed != "—" || v.status != "本次计时不足" {
+			if v := format(s, true); v.speed != "—" || v.mode != "等待测速" || v.generation != "—" {
 				t.Fatal(v)
 			}
 			put(t, dir, "a", item("AgentMessage", 1500, 2500)+usage(2600, "good", 50, 10, 35, 0))
 			s = a.poll(dir, at(2700))
-			if s.LastTPS == nil || *s.LastTPS != 35 || format(s, false).status != "After completion" {
+			if s.LastTPS == nil || *s.LastTPS != 35 || format(s, false).mode != "Gen" {
 				t.Fatal(s)
 			}
 			put(t, dir, "a", item("AgentMessage", 3000, 3000)+usage(3050, "again", 50, 0, 10, 0))
 			s = a.poll(dir, at(3200))
-			if s.LastTPS == nil || *s.LastTPS != 35 || s.LastAt != at(2500).UnixMilli() || s.Output != 245 || format(s, true).status != "本次计时不足，保留上次均速" {
+			if s.LastTPS == nil || *s.LastTPS != 35 || s.LastAt != at(2500).UnixMilli() || s.Output != 245 || format(s, true).mode != "生成" {
 				t.Fatal(s)
 			}
 		})

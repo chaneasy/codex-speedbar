@@ -9,10 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
-const version = "0.1.0-preview.3"
+const version = "0.1.0-preview.4"
 
 type obj = map[string]any
 type request struct {
@@ -93,7 +94,25 @@ func serve(in io.Reader, out io.Writer, start func()) {
 
 // A single compact readout, and an expanded breakdown on hover. The labels
 // always distinguish completed responses from live generation.
-type view struct{ speed, cache, when, input, output, total, status string }
+type view struct {
+	mode, speed, cache, when, status string
+	generation, turn, ttft, duration string
+	input, output, total             string
+}
+
+func (v view) details() [7]string {
+	return [7]string{v.generation, v.turn, v.ttft, v.duration, v.input, v.output, v.total}
+}
+
+func seconds(ms *int64) string {
+	if ms == nil {
+		return "—"
+	}
+	if *ms > 0 && *ms < 5 {
+		return "<0.01 s"
+	}
+	return fmt.Sprintf("%.2f s", float64(*ms)/1000)
+}
 
 // Keep the compact meter within six glyphs on both desktop platforms.
 func compactRate(rate float64) string {
@@ -122,9 +141,20 @@ func format(s Snapshot, zh bool) view {
 		}
 		return en
 	}
-	v := view{speed: "—", cache: "—", when: "—", status: label("After completion", "仅完成后更新")}
+	v := view{mode: label("Waiting", "等待测速"), speed: "—", cache: "—", generation: "—", turn: "—", ttft: seconds(s.FirstTokenMS), duration: seconds(s.DurationMS), status: label("Waiting for a reply", "等待回复完成")}
+	if s.TurnTPS != nil && *s.TurnTPS > 0 {
+		v.mode = label("Turn", "整轮")
+		v.speed = strings.TrimPrefix(compactRate(*s.TurnTPS), "≈")
+		v.turn = v.speed + " tok/s"
+		v.status = label("Includes waiting and tools", "含等待和工具耗时")
+	}
 	if s.LastTPS != nil && s.LastAt > 0 {
+		v.mode = label("Gen", "生成")
 		v.speed = compactRate(*s.LastTPS)
+		v.generation = v.speed + " tok/s"
+		v.status = label("Excludes tool time", "不含工具等待")
+	}
+	if s.LastAt > 0 {
 		v.when = time.UnixMilli(s.LastAt).Local().Format("15:04:05")
 	}
 	if s.Input > 0 && !s.CacheUnknown {
@@ -146,15 +176,10 @@ func format(s Snapshot, zh bool) view {
 		v.status = label("Catching up…", "正在补算…")
 	case s.Partial || s.CacheUnknown:
 		v.status = label("Partial usage", "部分用量不可用")
-	case s.UntimedAt > s.LastAt:
-		v.status = label("No usable timing", "本次计时不足")
-		if s.LastTPS != nil {
-			v.status = label("No timing · showing prior speed", "本次计时不足，保留上次均速")
-		}
 	case s.Boundary:
 		v.status = label("Partial first reply skipped", "已排除跨界用量")
-	case s.LastTPS == nil:
-		v.status = label("Waiting for a timed reply", "等待完整回复")
+	case s.Samples > 0 && v.speed == "—":
+		v.status = label("Waiting for valid timing", "等待可用的计时数据")
 	}
 	return v
 }

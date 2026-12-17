@@ -55,13 +55,13 @@ func TestLifecycleOnly(t *testing.T) {
 }
 func TestLabels(t *testing.T) {
 	initial := format(Snapshot{}, true)
-	if initial.speed != "—" || initial.cache != "—" {
+	if initial.mode != "等待测速" || initial.speed != "—" || initial.cache != "—" {
 		t.Fatal(initial)
 	}
 	rate := 48.6
 	s := Snapshot{LastTPS: &rate, LastAt: 1, Input: 10000, Output: 243, Cached: 5400}
 	v := format(s, false)
-	if v.cache != "54.0%" || v.total != "10243" || v.speed != "≈48.6" || v.status != "After completion" {
+	if v.cache != "54.0%" || v.total != "10243" || v.speed != "≈48.6" || v.mode != "Gen" || v.generation != "≈48.6 tok/s" || v.turn != "—" {
 		t.Fatal(v)
 	}
 	s.Unavailable = true

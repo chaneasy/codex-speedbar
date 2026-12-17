@@ -111,7 +111,7 @@ func paintBar(h uintptr) {
 		user.NewProc("FillRect").Call(dc, ptr(&r), b)
 		del.Call(b)
 	}
-	fill(0, 0, 268, 176, bg)
+	fill(0, 0, 268, 246, bg)
 	gdi.NewProc("SetBkMode").Call(dc, 1)
 	font := func(size int32, weight uintptr) uintptr {
 		v, _, _ := gdi.NewProc("CreateFontW").Call(uintptr(-px(size)), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, ptr(wide("Segoe UI")))
@@ -135,20 +135,30 @@ func paintBar(h uintptr) {
 		fill(12+i*5, 17-i*4, 3, 6+i*4, accent)
 	}
 	v := ui.data
-	label(local("Last", "上次"), 33, 7, 31, muted, small, false)
-	label(v.speed, 64, 7, 60, ink, large, true)
-	label("tok/s", 128, 7, 36, muted, small, false)
+	if v.speed == "—" {
+		label(v.mode, 33, 7, 125, muted, small, false)
+	} else {
+		label(v.mode, 33, 7, 31, muted, small, false)
+		label(v.speed, 64, 7, 60, ink, large, true)
+		label("tok/s", 128, 7, 36, muted, small, false)
+	}
 	fill(166, 10, 1, 14, rule)
 	label(local("Cache", "缓存"), 175, 7, 37, muted, small, false)
 	label(v.cache, 211, 7, 46, accent, small, true)
 	if ui.hover {
 		fill(12, 34, 244, 1, rule)
-		for i, p := range [][2]string{{local("Latest response", "最近单次均速"), v.when}, {local("Input tokens", "输入 Token"), v.input}, {local("Output tokens", "输出 Token"), v.output}, {local("Total tokens", "合计 Token"), v.total}} {
-			y := int32(42 + i*24)
-			label(p[0], 13, y, 120, muted, small, false)
-			label(p[1], 132, y, 123, ink, small, true)
+		fill(12, 138, 244, 1, rule)
+		labels := [7]string{local("Generation", "生成速度"), local("Turn average", "整轮均速"), local("Time to first token", "首字延迟"), local("Turn duration", "本轮耗时"), local("Input tokens", "输入 Token"), local("Output tokens", "输出 Token"), local("Total tokens", "合计 Token")}
+		for i, value := range v.details() {
+			y := int32(40 + i*23)
+			if i >= 4 {
+				y += 13
+			}
+			label(labels[i], 13, y, 120, muted, small, false)
+			label(value, 132, y, 123, ink, small, true)
 		}
-		label(v.status, 13, 141, 240, accent, small, false)
+		label(v.status, 13, 216, 177, accent, small, false)
+		label(v.when, 193, 216, 62, muted, small, true)
 	}
 }
 func mouse() point { var m point; getPos.Call(ptr(&m)); return m }
@@ -193,7 +203,7 @@ func wndproc(h, kind, w, l uintptr) uintptr {
 func place() {
 	h := int32(34)
 	if ui.hover {
-		h = 174
+		h = 246
 	}
 	w := px(268)
 	h = px(h)
@@ -250,7 +260,7 @@ func foreground() bool {
 		ui.dpi = int32(dpi)
 	}
 	ok, _, _ := getRect.Call(h, ptr(&ui.host))
-	return ok != 0 && ui.host.R-ui.host.L > px(285) && ui.host.B-ui.host.T > px(198)
+	return ok != 0 && ui.host.R-ui.host.L > px(285) && ui.host.B-ui.host.T > px(264)
 }
 func selfTest() { fmt.Println(version) }
 func runOverlay(s *sampler, done <-chan struct{}, direct bool) {

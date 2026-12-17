@@ -3,7 +3,7 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
 
-static const CGFloat width = 258, compact = 34, detail = 174;
+static const CGFloat width = 258, compact = 34, detail = 246;
 static NSPanel *bar;
 static NSRect host;
 static NSPoint grab;
@@ -69,21 +69,27 @@ static void text(NSString *s, CGFloat x, CGFloat y, CGFloat w, CGFloat size,
         [tick moveToPoint:NSMakePoint(x,23)];[tick lineToPoint:NSMakePoint(x+3,23-h)];
         tick.lineWidth=3.0;[[accent colorWithAlphaComponent:.48+.25*i] setStroke];[tick stroke];
     }
-    text(zh?@"上次":@"Last",32,10,27,11,NSFontWeightMedium,muted,NO);
-    text(values[0],58,8,61,14,NSFontWeightSemibold,ink,YES);
-    text(@"tok/s",124,10,35,11,NSFontWeightMedium,muted,NO);
+    BOOL waiting = [values[1] isEqual:@"—"];
+    text(values[0],32,10,waiting?120:30,11,NSFontWeightMedium,muted,NO);
+    if (!waiting) {
+        text(values[1],59,8,60,14,NSFontWeightSemibold,ink,YES);
+        text(@"tok/s",124,10,35,11,NSFontWeightMedium,muted,NO);
+    }
     [[NSColor colorWithWhite:dark?.27:.9 alpha:1] setFill];NSRectFill(NSMakeRect(162,10,1,14));
     text(zh?@"缓存":@"Cache",170,10,36,11,NSFontWeightRegular,muted,NO);
-    text(values[1],201,9,46,12,NSFontWeightSemibold,accent,YES);
+    text(values[2],201,9,46,12,NSFontWeightSemibold,accent,YES);
     if (!expanded) return;
     [[NSColor colorWithWhite:dark?.27:.9 alpha:1] setFill];NSRectFill(NSMakeRect(12,34,width-24,1));
-    NSArray *labels = zh?@[@"最近单次均速",@"输入 Token",@"输出 Token",@"合计 Token"]:
-                         @[@"Latest response",@"Input tokens",@"Output tokens",@"Total tokens"];
-    for (int i=0;i<4;i++) {
-        text(labels[i],13,45+i*24,109,12,NSFontWeightRegular,muted,NO);
-        text(values[i+2],137,45+i*24,108,12,NSFontWeightMedium,ink,YES);
+    NSRectFill(NSMakeRect(12,138,width-24,1));
+    NSArray *labels = zh?@[@"生成速度",@"整轮均速",@"首字延迟",@"本轮耗时",@"输入 Token",@"输出 Token",@"合计 Token"]:
+                         @[@"Generation",@"Turn average",@"Time to first token",@"Turn duration",@"Input tokens",@"Output tokens",@"Total tokens"];
+    for (int i=0;i<7;i++) {
+        CGFloat y=43+i*23+(i>=4?13:0);
+        text(labels[i],13,y,119,12,NSFontWeightRegular,muted,NO);
+        text(values[i+5],130,y,115,12,NSFontWeightMedium,ink,YES);
     }
-    text(values[6],13,144,216,11,NSFontWeightMedium,accent,NO);
+    text(values[3],13,219,177,11,NSFontWeightMedium,accent,NO);
+    text(values[4],191,219,54,11,NSFontWeightRegular,muted,YES);
 }
 @end
 
@@ -93,7 +99,7 @@ void setupBar(void) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
         zh = [[NSLocale.preferredLanguages firstObject] hasPrefix:@"zh"];
-        values = [@[@"—",@"—",@"—",@"0",@"0",@"0",@""] retain];
+        values = [@[(zh?@"等待测速":@"Waiting"),@"—",@"—",@"",@"",@"—",@"—",@"—",@"—",@"0",@"0",@"0"] retain];
         bar = [[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,width,compact)
             styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
             backing:NSBackingStoreBuffered defer:NO];
@@ -107,9 +113,12 @@ void setupBar(void) {
     }
 }
 int isChinese(void) { return zh; }
-void showValues(const char *a,const char *b,const char *c,const char *d,const char *e,const char *f,const char *g) {
+void showValues(char **fields, int count) {
     @autoreleasepool {
-        [values release]; values=[@[@(a),@(b),@(c),@(d),@(e),@(f),@(g)] retain];
+        if (count != 12) return;
+        NSMutableArray *next = [NSMutableArray arrayWithCapacity:count];
+        for (int i=0; i<count; i++) [next addObject:[NSString stringWithUTF8String:fields[i]]];
+        [values release]; values=[next copy];
         [bar.contentView setAccessibilityLabel:[@"Codex Speedbar " stringByAppendingString:[values componentsJoinedByString:@" "]]];
         [bar.contentView setNeedsDisplay:YES];
     }
@@ -153,9 +162,9 @@ int tickBar(int direct) {
     }
 }
 // Render a fixed sample directly into a bitmap for local development tests.
-void drawFixture(void) {
+void drawFixture(int chinese, int showDetails) {
     @autoreleasepool {
-        zh=YES;expanded=YES;host=NSMakeRect(0,0,850,600);position();
+        zh=chinese;expanded=showDetails;host=NSMakeRect(0,0,850,600);position();
         NSView *v=bar.contentView;
         NSBitmapImageRep *rep=[v bitmapImageRepForCachingDisplayInRect:v.bounds];
         [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
