@@ -1,0 +1,12 @@
+{
+  "name": "codex-speedbar",
+  "version": "0.1.0-preview.2",
+  "description": "A floating readout for the latest completed response and cache hits in Codex Desktop on macOS.",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Codex Speedbar (macOS)",
+    "shortDescription": "Local floating token meter for macOS",
+    "category": "Productivity",
+    "brandColor": "#5146D9"
+  }
+}

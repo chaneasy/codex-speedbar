@@ -1,0 +1,44 @@
+{
+  "name": "speedbar",
+  "interface": {
+    "displayName": "Codex Speedbar"
+  },
+  "plugins": [
+    {
+      "name": "codex-speedbar",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-speedbar"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    },
+    {
+      "name": "codex-speedbar-windows",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-speedbar-windows"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    },
+    {
+      "name": "codex-speedbar-windows-arm64",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-speedbar-windows-arm64"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

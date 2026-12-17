@@ -1,80 +1,80 @@
 # Codex Speedbar
 
-A local sidebar panel for Codex Desktop on macOS and Windows. See the estimated output speed of the latest timed response, token totals across desktop chats, and the fraction of input served from cache.
+A small floating meter that follows the active Codex Desktop window. Hover to see usage across local chats. Drag the meter to move it or double-click to reset its position.
 
-**Preview · updates after completion.** The panel checks for new measurements every three seconds while visible. The current adapter receives completed usage records. The timestamp identifies the most recent measured response. The panel does not present this as live throughput.
+**Preview 0.1.0-preview.2** · The speed is an estimate for the latest completed response. The overlay checks for new samples every three seconds while visible. Switching apps or minimizing Codex hides it and pauses polling.
 
-[中文说明](#中文说明) · [How the numbers work](#measurements) · [Build and test](#development)
+[中文安装说明](#中文安装说明)
 
-## Try a preview bundle
+## Install from GitHub
 
-Use the ZIP for your computer. Each package contains one native executable, a sidebar embedded in that executable, and an installable local marketplace. No separate app, Node.js, Python, API key or system service is required to use it.
+Add this repository as a plugin marketplace, then install **one** plugin matching the OS and CPU of the desktop machine. While this change is in draft, use the preview branch explicitly.
 
-| Computer | Filename ending |
+```sh
+codex plugin marketplace add chaneasy/codex-speedbar --ref feat/speedbar-preview
+```
+
+| Desktop platform | Install command |
 | --- | --- |
-| Apple Silicon | `macos-arm64.zip` |
-| Intel Mac | `macos-amd64.zip` |
-| Windows x64 | `windows-amd64.zip` |
-| Windows on Arm | `windows-arm64.zip` |
+| macOS, Apple silicon or Intel | `codex plugin add codex-speedbar@speedbar` |
+| Windows x64 | `codex plugin add codex-speedbar-windows@speedbar` |
+| Windows ARM64 | `codex plugin add codex-speedbar-windows-arm64@speedbar` |
 
-1. Check the archive against `SHA256SUMS.txt`. Extract it into a permanent location. The extracted `codex-speedbar` directory contains `.agents/plugins/marketplace.json`. Keep hidden files intact.
-2. In Codex, add that directory as a local plugin marketplace and enable **Codex Speedbar**. Alternatively, from that directory, run the two commands below with an existing Codex CLI.
-3. In a desktop chat, open the side panel’s **+** menu and choose **Codex Speedbar**. It needs a host that supports MCP Apps thread entrypoints. The first reading needs a new, complete, timed response after the panel connects.
+Open a local chat with Codex Desktop. The overlay starts when Codex initializes the plugin’s local MCP server. An existing chat may need a new session or an app restart to pick up newly enabled plugins. This preview has no sidebar, menu-bar app, login item or web server. It needs no separately installed language runtime, archive extraction, compilation or API key. Installation requires Git access and Codex plugin support.
 
-```sh
-codex plugin marketplace add .
-codex plugin add codex-speedbar@speedbar-local
-```
+### Reading the meter
 
-The source checkout alone is not an installable marketplace. The preview binaries have no publisher certificate or notarization. Follow your system’s trust policy. If the host has not refreshed its plugin list, open a new chat or restart it when convenient.
+- **Last** shows the latest eligible local response’s estimated average output in tokens per second. Hover for its completion time. A dash means no reliable sample yet. The plugin cannot measure live token streaming.
+- **Cache** divides cached input by total input across the measured responses. The breakdown shows input, output and total usage since the overlay began sampling. Reasoning and cached tokens count once.
+- All desktop chats with identifiable desktop origin and their recognized subagents contribute usage. A response ID is counted once. The speed is for one completion, never the sum of older response speeds. Changing windows moves the meter without resetting its counters.
+- Sampling pauses while hidden. On return, available increments are read from local logs. A response crossing the start of measurement is skipped if its contribution cannot be separated. Totals reset when the active meter process exits or changes.
 
-To uninstall, remove the plugin and its local marketplace in Codex, or run these commands.
+### Local data
 
-```sh
-codex plugin remove codex-speedbar@speedbar-local
-codex plugin marketplace remove speedbar-local
-```
+The native executable reads the local desktop session records in `CODEX_HOME` (default `~/.codex`). Raw JSONL bytes can include private text. Only allowlisted event fields needed for timing, counters, phase and deduplication are decoded. Text, tool arguments and tool output are skipped. No usage history is written. The plugin does not contact a remote service or expose tools, resources or chat data to the model.
 
-## Measurements
+The meter uses foreground process identity and window geometry. It does not capture screen pixels, modify Codex, request accessibility control or open a debugging port. One process owns the visible meter. Additional connections wait for ownership. Window selection is approximate when multiple desktop windows or dialogs overlap. On Windows, foreground matching uses the desktop executable name.
 
-- **Speed** uses the most recent eligible text response in any local desktop chat. Output tokens, including reasoning once, are divided by the measured interval from the first matching reasoning or message item to the final message completion. This is a client-side estimate. It excludes tool calls and rejects incomplete, ambiguous or unmatched timing. A timestamp identifies the last valid sample. A dash means there is no trustworthy reading yet.
-- **Usage** adds each distinct response ID once across desktop projects and identifiable subagents. It counts input plus output. Cached input is already part of input. A response can count toward usage even if it has no eligible speed sample.
-- **Cache hit rate** is total cached input divided by total input across counted responses. Zero input or missing cache data yields a dash.
-- **Scope** begins at each panel’s first successful connection. Responses crossing that boundary are skipped if they cannot be split. Hiding the panel pauses requests. Showing it again reads available increments. Closing it discards that panel’s state. A server restart, a destroyed view, or an inactive session evicted after 24 hours starts a new baseline.
+### Limitations
 
-## Data boundaries
+The reader expects uncompressed `rollout-*.jsonl` logs with desktop metadata, per-response `token_usage_record` IDs and matched timed items. It excludes ambiguous, incomplete and tool-call timing. Usage may be incomplete for older formats, compressed sessions or records over 8 MiB. The preview uses local item timings including reasoning. It cannot recover exact server-side decode time. The Windows executables are cross-compiled and await desktop verification.
 
-The local stdio process reads supported, uncompressed `rollout-*.jsonl` files below `sessions` and `archived_sessions` in `CODEX_HOME` (default `~/.codex`). These files can contain private content. Raw lines pass through memory. The decoder skips message text, instructions, commands and results. The view receives aggregate numbers, timestamps and status flags only. No statistics are persisted, and the plugin has no HTTP listener, analytics, model calls, or external requests.
+### Verify or rebuild
 
-This preview depends on desktop source markers, `token_usage_record` with response IDs, and item timing in local logs. Cloud sessions, CLI/IDE sessions and unsupported log formats are outside the measured scope. A damaged record, an unsupported compressed file or a record larger than 8 MiB can leave totals incomplete. A completed response can still have no usable timing. Use these estimates for local monitoring only.
+This branch includes native executables in `plugins/*/bin` so users can install directly. The Mac executable is ad-hoc signed. These preview binaries lack publisher certification. Use your OS trust policy. To verify a checkout against its file list, run `shasum -a 256 -c SHA256SUMS.txt` on macOS or compare `Get-FileHash` results on Windows. Checksums confirm file consistency, not publisher identity.
 
-## Development
+Developers can rebuild on macOS with Go 1.25 and Xcode command line tools. Run `go test -race .` and `./scripts/build.sh` from the repository root. The script writes directly into the marketplace, updates the checksums and creates no archives. Local builds can differ across compiler and SDK versions. There is no CI workflow.
 
-Use Go 1.25 or later. Node.js 22 and a Codex CLI are needed only for the developer integration tests. The plugin itself uses the Go standard library and embedded HTML.
+### Remove
+
+Remove the installed plugin in Codex, then remove the marketplace. For macOS the commands are below. On Windows substitute the plugin ID from the table.
 
 ```sh
-go vet ./...
-go test -count=1 ./...
-node --test scripts/panel.test.mjs
-go run ./cmd/bundle
+codex plugin remove codex-speedbar@speedbar
+codex plugin marketplace remove speedbar
 ```
 
-The build writes four ZIPs and `SHA256SUMS.txt` to `dist/`. Each archive includes a checksum for its executable. To compare builds, use the same Go toolchain, target, default architecture settings and source revision. The builder disables cgo and omits local paths and VCS information.
+## 中文安装说明
 
-After extracting the matching archive, run `node scripts/host.mjs /path/to/codex-speedbar`. The test uses a temporary Codex home, installs the bundle there and exercises the real App Server with synthetic session files. CI runs that test on macOS and Windows. It cannot confirm the desktop host’s visible tab, OS trust prompts, or the accuracy of measurements on each desktop version.
+Codex Speedbar 是跟随 Codex 桌面窗口的悬浮速度计。直接从 GitHub 安装，免下载 ZIP、免编译、免装运行环境。当前预览版在功能分支上，请先添加插件市场。
 
-## 中文说明
+```sh
+codex plugin marketplace add chaneasy/codex-speedbar --ref feat/speedbar-preview
+```
 
-Codex Speedbar 在 Codex 桌面版的会话侧栏中显示**最近一次可计时回复的估算均速**，并汇总本机不同项目、窗口及可识别子任务的输入、输出、合计用量和缓存命中率。
+再按系统选择一条安装命令。
 
-此预览版**仅在回复完成后更新读数**。面板可见时每 3 秒检查一次。没有可靠计时就显示「—」，不推算实时速度，也不显示未经验证的活跃任务数量。点击右上角的信息图标可查看统计说明。
+| 平台 | 命令 |
+| --- | --- |
+| Mac（Apple 芯片和 Intel） | `codex plugin add codex-speedbar@speedbar` |
+| Windows x64 | `codex plugin add codex-speedbar-windows@speedbar` |
+| Windows ARM64 | `codex plugin add codex-speedbar-windows-arm64@speedbar` |
 
-### 安装与使用
+打开本地聊天，Codex 初始化插件的 MCP 服务后，悬浮窗会跟随前台窗口。切换应用或最小化后自动隐藏。旧会话没有加载新插件时，可新开聊天或稍后重启客户端。
 
-1. 选择对应系统和芯片的压缩包，核对 SHA-256 后解压到长期保留的目录。安装包已附带本地程序，无需另装运行环境或填写 API Key。
-2. 在 Codex 的插件管理中，将解压出的 `codex-speedbar` 目录添加为本地插件市场，安装并启用 **Codex Speedbar**。如果使用 Codex CLI，可在这个目录里执行上方的两条安装命令。
-3. 打开桌面会话，在侧栏的 **+** 菜单中选择 **Codex Speedbar**。首次统计从面板连接时开始。客户端需要支持 MCP Apps 会话入口。
+- **正常显示**　上次可计时回复的估算均速和缓存命中率。每 3 秒检查新数据，只在回复完成后更新速度。
+- **悬停**　查看最近采样时间、输入、输出和总用量。用量汇总本机多个项目、聊天和可识别的子任务，按响应去重。
+- **拖动和双击**　拖动调整位置，双击恢复初始位置。位置与用量只保留在内存中。
+- **隐私**　仅在本机只读扫描日志。原始字节经过内存，跳过聊天正文与工具内容，不上传、不写入统计历史。插件只获取前台应用标识和窗口几何信息来定位，不截屏。
 
-每个面板单独累计。隐藏时暂停，恢复后补算可核对的增量，关闭后清零。无法拆分的跨界回复会被排除。缓存命中率采用累计缓存输入除以累计输入，推理和缓存均不重复计数。
-
-插件只读扫描本机日志。原始记录经过内存，跳过正文和工具内容，统计数据不落盘、不外发。旧格式、压缩记录或不完整计时可能导致漏计。预览包尚无发行者证书，桌面端实际显示及不同版本兼容性仍需验证。
+预览版本包含可校验的原生程序，尚无发行者证书。Windows 版本已交叉编译，仍需在桌面环境验证。

@@ -1,25 +1,18 @@
-// Speedbar is a read-only stdio MCP server. It does not start a network listener.
+// Codex Speedbar uses MCP only for lifecycle. No data is exposed to the model.
 package main
 
 import (
 	"bufio"
-	_ "embed"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
+	"runtime"
 	"time"
 )
 
-//go:embed web/panel.html
-var panelHTML string
-
-const (
-	version = "0.1.0-preview.1"
-	uri     = "ui://codex-speedbar/panel.html"
-	mime    = "text/html;profile=mcp-app"
-)
+const version = "0.1.0-preview.2"
 
 type obj = map[string]any
 type request struct {
@@ -28,124 +21,12 @@ type request struct {
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params"`
 }
-type server struct {
-	home   string
-	ready  bool
-	panels map[string]*panel
-}
 
-var validKey = regexp.MustCompile(`^[a-f0-9]{32}$`)
+// Native APIs must be driven by the original application thread.
+func init() { runtime.LockOSThread() }
 
-func description() obj { return obj{"uri": uri, "name": "Codex Speedbar", "mimeType": mime} }
-func tools() []obj {
-	tool := func(name, title string, entry bool) obj {
-		ui := obj{"visibility": []string{"app"}}
-		meta := obj{"ui": ui, "openai/visibility": "private"}
-		shape := obj{"type": "object", "properties": obj{}, "additionalProperties": false}
-		if entry {
-			ui["resourceUri"] = uri
-			meta["openai/ui"] = obj{"entrypoints": []obj{{"type": "thread"}}}
-		} else {
-			shape["properties"] = obj{"panel": obj{"type": "string", "pattern": validKey.String()}, "close": obj{"type": "boolean"}}
-			shape["required"] = []string{"panel"}
-		}
-		return obj{"name": name, "title": title, "description": title, "inputSchema": shape, "_meta": meta, "annotations": obj{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}}
-	}
-	return []obj{tool("speedbar_open", "Codex Speedbar", true), tool("speedbar_read", "Speedbar panel snapshot", false)}
-}
-func (s *server) handle(r request, now time.Time) (any, int) {
-	if r.Method == "ping" {
-		return obj{}, 0
-	}
-	if r.Method == "initialize" {
-		var p struct {
-			ProtocolVersion          string
-			ClientInfo, Capabilities obj
-		}
-		if json.Unmarshal(r.Params, &p) != nil || p.ProtocolVersion == "" || p.ClientInfo == nil || p.Capabilities == nil {
-			return nil, -32602
-		}
-		switch p.ProtocolVersion {
-		case "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25":
-		default:
-			p.ProtocolVersion = "2025-11-25"
-		}
-		s.ready = true
-		return obj{"protocolVersion": p.ProtocolVersion, "capabilities": obj{"tools": obj{}, "resources": obj{}}, "serverInfo": obj{"name": "codex-speedbar", "version": version}}, 0
-	}
-	if !s.ready {
-		return nil, -32000
-	}
-	switch r.Method {
-	case "tools/list":
-		return obj{"tools": tools()}, 0
-	case "resources/list":
-		return obj{"resources": []obj{description()}}, 0
-	case "resources/templates/list":
-		return obj{"resourceTemplates": []any{}}, 0
-	case "resources/read":
-		var p struct{ URI string }
-		if json.Unmarshal(r.Params, &p) != nil || p.URI != uri {
-			return nil, -32602
-		}
-		a := description()
-		a["text"] = panelHTML
-		a["_meta"] = obj{"ui": obj{"prefersBorder": false, "csp": obj{"connectDomains": []string{}, "resourceDomains": []string{}, "frameDomains": []string{}}}}
-		return obj{"contents": []obj{a}}, 0
-	case "tools/call":
-		var p struct {
-			Name      string
-			Arguments obj
-		}
-		if json.Unmarshal(r.Params, &p) != nil {
-			return nil, -32602
-		}
-		reply := obj{"content": []any{}}
-		if p.Name == "speedbar_open" && len(p.Arguments) == 0 {
-			return reply, 0
-		}
-		if p.Name != "speedbar_read" {
-			return nil, -32602
-		}
-		id, _ := p.Arguments["panel"].(string)
-		if !validKey.MatchString(id) {
-			return nil, -32602
-		}
-		for field, v := range p.Arguments {
-			if field == "panel" {
-				continue
-			}
-			if _, ok := v.(bool); field != "close" || !ok {
-				return nil, -32602
-			}
-		}
-		if p.Arguments["close"] == true {
-			delete(s.panels, id)
-			return reply, 0
-		}
-		if s.panels == nil {
-			s.panels = make(map[string]*panel)
-		}
-		for k, a := range s.panels {
-			if now.Sub(a.touched) > 24*time.Hour {
-				delete(s.panels, k)
-			}
-		}
-		a := s.panels[id]
-		if a == nil {
-			if len(s.panels) >= 64 {
-				return nil, -32001
-			}
-			a = newPanel(now)
-			s.panels[id] = a
-		}
-		reply["structuredContent"] = a.poll(s.home, now)
-		return reply, 0
-	default:
-		return nil, -32601
-	}
-}
-func (s *server) run(in io.Reader, out io.Writer) {
+func serve(in io.Reader, out io.Writer, start func()) {
+	initialized, running := false, false
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(nil, 2<<20)
 	enc := json.NewEncoder(out)
@@ -159,13 +40,48 @@ func (s *server) run(in io.Reader, out io.Writer) {
 		} else if r.JSONRPC != "2.0" || r.Method == "" {
 			code = -32600
 		} else if len(r.ID) == 0 {
+			if initialized && !running && r.Method == "notifications/initialized" {
+				running = true
+				start()
+			}
 			continue
 		} else {
-			result, code = s.handle(r, time.Now())
+			switch r.Method {
+			case "ping":
+				result = obj{}
+			case "initialize":
+				var p struct {
+					ProtocolVersion          string
+					ClientInfo, Capabilities obj
+				}
+				if json.Unmarshal(r.Params, &p) != nil || p.ProtocolVersion == "" || p.ClientInfo == nil || p.Capabilities == nil {
+					code = -32602
+					break
+				}
+				switch p.ProtocolVersion {
+				case "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25":
+				default:
+					p.ProtocolVersion = "2025-11-25"
+				}
+				initialized = true
+				result = obj{"protocolVersion": p.ProtocolVersion, "capabilities": obj{"tools": obj{}}, "serverInfo": obj{"name": "codex-speedbar", "version": version}}
+			case "tools/list":
+				if initialized {
+					result = obj{"tools": []any{}}
+				} else {
+					code = -32000
+				}
+			case "resources/list":
+				result = obj{"resources": []any{}}
+			case "resources/templates/list":
+				result = obj{"resourceTemplates": []any{}}
+			default:
+				code = -32601
+			}
 		}
 		msg := obj{"jsonrpc": "2.0", "id": r.ID}
 		if code != 0 {
-			msg["error"] = obj{"code": code, "message": map[int]string{-32700: "Invalid JSON", -32600: "Invalid request", -32601: "Unknown method", -32602: "Invalid parameters", -32000: "Initialize first", -32001: "Panel limit reached"}[code]}
+			msg["error"] = obj{"code": code, "message": map[int]string{-32700: "Invalid JSON", -32600: "Invalid request", -32601: "Unknown method", -32602: "Invalid parameters", -32000: "Initialize first"}[code]}
 		} else {
 			msg["result"] = result
 		}
@@ -174,6 +90,85 @@ func (s *server) run(in io.Reader, out io.Writer) {
 		}
 	}
 }
+
+// A single compact readout, and an expanded breakdown on hover. The labels
+// always distinguish completed responses from live generation.
+type view struct{ speed, cache, when, input, output, total, status string }
+
+func format(s Snapshot, zh bool) view {
+	label := func(en, cn string) string {
+		if zh {
+			return cn
+		}
+		return en
+	}
+	v := view{speed: "—", cache: "—", when: "—", status: label("After completion", "仅完成后更新")}
+	if s.LastTPS != nil && s.LastAt > 0 {
+		v.speed = fmt.Sprintf("≈%.1f", *s.LastTPS)
+		if *s.LastTPS < 0.05 {
+			v.speed = "<0.1"
+		}
+		v.when = time.UnixMilli(s.LastAt).Local().Format("15:04:05")
+	}
+	if s.Input > 0 && !s.CacheUnknown {
+		v.cache = fmt.Sprintf("%.1f%%", 100*float64(s.Cached)/float64(s.Input))
+	}
+	quantity := func(n int64) string {
+		if s.Unavailable && s.Samples == 0 {
+			return "—"
+		}
+		return fmt.Sprintf("%d", n)
+	}
+	v.input = quantity(s.Input)
+	v.output = quantity(s.Output)
+	v.total = quantity(s.Input + s.Output)
+	switch {
+	case s.Unavailable:
+		v.status = label("Data unavailable", "数据暂不可用")
+	case s.CatchingUp:
+		v.status = label("Catching up…", "正在补算…")
+	case s.Partial || s.CacheUnknown:
+		v.status = label("Partial usage", "部分用量不可用")
+	case s.Boundary:
+		v.status = label("Partial first reply skipped", "已排除跨界用量")
+	case s.LastTPS == nil:
+		v.status = label("Waiting for a timed reply", "等待完整回复")
+	}
+	return v
+}
+
+type sampler struct {
+	home    string
+	state   *panel
+	next    time.Time
+	pending chan Snapshot
+	current Snapshot
+	busy    bool
+}
+
+// Only the UI thread calls update. Keep disk I/O off that thread, with at
+// most one scan in flight. No polling occurs while the overlay is hidden.
+func (s *sampler) update(now time.Time) Snapshot {
+	if s.state == nil {
+		s.state = newPanel(now)
+		s.pending = make(chan Snapshot, 1)
+	}
+	select {
+	case s.current = <-s.pending:
+		s.busy = false
+	default:
+	}
+	if !s.next.IsZero() && !now.Before(s.next) {
+		s.next = time.Time{}
+	}
+	if s.next.IsZero() && s.pending != nil && !s.busy {
+		s.next = now.Add(3 * time.Second)
+		s.busy = true
+		go func() { s.pending <- s.state.poll(s.home, now) }()
+	}
+	return s.current
+}
+
 func main() {
 	home := os.Getenv("CODEX_HOME")
 	if home == "" {
@@ -184,6 +179,37 @@ func main() {
 	if !filepath.IsAbs(home) {
 		home = ""
 	}
-	s := server{home: home}
-	s.run(os.Stdin, os.Stdout)
+	if len(os.Args) > 1 && os.Args[1] == "--version" {
+		fmt.Println(version)
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--self-test" {
+		selfTest()
+		return
+	}
+	direct := len(os.Args) > 1 && os.Args[1] == "--follow"
+	done := make(chan struct{})
+	start := make(chan struct{})
+	if direct {
+		close(start)
+	} else {
+		go func() { serve(os.Stdin, os.Stdout, func() { close(start) }); close(done) }()
+	}
+	select {
+	case <-done:
+		return
+	case <-start:
+	}
+	// A host can open more than one MCP connection. Elect one window owner.
+	for !claim() {
+		if direct {
+			return
+		}
+		select {
+		case <-done:
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+	runOverlay(&sampler{home: home}, done, direct)
 }

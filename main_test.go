@@ -8,33 +8,32 @@ import (
 	"time"
 )
 
-func TestMCP(t *testing.T) {
+func TestLifecycleOnly(t *testing.T) {
 	var input, output bytes.Buffer
 	send := func(id int, method string, p obj) {
-		json.NewEncoder(&input).Encode(obj{"id": id, "jsonrpc": "2.0", "method": method, "params": p})
+		t.Helper()
+		if err := json.NewEncoder(&input).Encode(obj{"id": id, "jsonrpc": "2.0", "method": method, "params": p}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	send(0, "tools/list", nil)
 	send(1, "initialize", obj{"protocolVersion": "2025-06-18", "clientInfo": obj{}, "capabilities": obj{}})
-	input.WriteString(`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n")
+	for range 2 {
+		input.WriteString(`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n")
+	}
 	send(2, "tools/list", nil)
 	send(3, "resources/list", nil)
-	send(4, "resources/read", obj{"uri": uri})
-	send(5, "resources/read", obj{"uri": "file:///secret"})
-	send(6, "tools/call", obj{"name": "speedbar_open"})
-	id := strings.Repeat("1", 32)
-	send(7, "tools/call", obj{"name": "speedbar_read", "arguments": obj{"panel": id, "path": "secret"}})
-	send(8, "tools/call", obj{"name": "speedbar_read", "arguments": obj{"panel": id}})
-	send(9, "tools/call", obj{"name": "speedbar_read", "arguments": obj{"panel": id, "close": true}})
-	send(10, "bad", nil)
+	send(4, "resources/read", obj{"uri": "file:///secret"})
+	send(5, "tools/call", obj{"name": "speedbar_read"})
+	send(6, "ping", nil)
 	input.WriteString("broken\n")
-	home := t.TempDir()
-	s := server{home: home}
-	s.run(&input, &output)
-	if len(s.panels) != 0 || strings.Contains(output.String(), "secret") || strings.Contains(output.String(), home) {
-		t.Fatal("state/path leak")
+	calls := 0
+	serve(&input, &output, func() { calls++ })
+	if calls != 1 || strings.Contains(output.String(), "secret") || strings.Contains(output.String(), "speedbar_read") {
+		t.Fatal("unexpected lifecycle or result")
 	}
 	d := json.NewDecoder(&output)
-	for i, code := range []int{-32000, 0, 0, 0, 0, -32602, 0, -32602, 0, 0, -32601, -32700} {
+	for i, code := range []int{-32000, 0, 0, 0, -32601, -32601, 0, -32700} {
 		var v struct {
 			ID     int
 			Error  struct{ Code int }
@@ -43,27 +42,57 @@ func TestMCP(t *testing.T) {
 		if e := d.Decode(&v); e != nil {
 			t.Fatal(e)
 		}
-		if v.Error.Code != code || (i != 11 && v.ID != i) {
+		if v.Error.Code != code || (i != 7 && v.ID != i) {
 			t.Fatalf("%d: %+v", i, v)
 		}
-		b := string(v.Result)
-		if i == 2 && (strings.Count(b, `"visibility":["app"]`) != 2 || !strings.Contains(b, `"type":"thread"`)) {
-			t.Fatal(b)
+		if i == 2 && string(v.Result) != `{"tools":[]}` {
+			t.Fatal("unexpected tools")
 		}
-		if i == 4 && (!strings.Contains(b, "ui/initialize") || !strings.Contains(b, `"connectDomains":[]`)) {
-			t.Fatal("invalid panel resource")
-		}
-		if i == 8 && !strings.Contains(b, `"unavailable":true`) {
-			t.Fatal(b)
+		if i == 3 && string(v.Result) != `{"resources":[]}` {
+			t.Fatal("unexpected resources")
 		}
 	}
 }
-func TestBadInputDoesNotStartReader(t *testing.T) {
-	s := server{ready: true}
-	for _, args := range []obj{{}, {"panel": "../anything"}, {"panel": strings.Repeat("0", 32), "close": 5}} {
-		p, _ := json.Marshal(obj{"name": "speedbar_read", "arguments": args})
-		if _, code := s.handle(request{Method: "tools/call", Params: p}, time.Now()); code != -32602 || len(s.panels) > 0 {
-			t.Fatal(args)
-		}
+func TestLabels(t *testing.T) {
+	initial := format(Snapshot{}, true)
+	if initial.speed != "—" || initial.cache != "—" {
+		t.Fatal(initial)
+	}
+	rate := 48.6
+	s := Snapshot{LastTPS: &rate, LastAt: 1, Input: 10000, Output: 243, Cached: 5400}
+	v := format(s, false)
+	if v.cache != "54.0%" || v.total != "10243" || v.speed != "≈48.6" || v.status != "After completion" {
+		t.Fatal(v)
+	}
+	s.Unavailable = true
+	s.Samples = 0
+	s.CacheUnknown = true
+	if v := format(s, true); v.input != "—" || v.cache != "—" || v.status != "数据暂不可用" {
+		t.Fatal(v)
+	}
+}
+func TestNoEmptyConnectionStart(t *testing.T) {
+	var out bytes.Buffer
+	serve(strings.NewReader(""), &out, func() { t.Fatal("must not start on probe") })
+	if out.Len() != 0 {
+		t.Fatal("unexpected output")
+	}
+}
+func TestSingleInFlight(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "a", mainSample())
+	s := sampler{home: root}
+	s.update(epoch)
+	deadline := time.Now().Add(3 * time.Second)
+	for s.busy && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+		s.update(epoch)
+	}
+	if s.busy || s.current.Samples != 1 || s.current.Input != 1000 {
+		t.Fatal(s.current)
+	}
+	s.update(at(2700))
+	if s.busy {
+		t.Fatal("polled too early")
 	}
 }
