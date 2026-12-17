@@ -1,0 +1,165 @@
+//go:build darwin && cgo
+
+#import <Cocoa/Cocoa.h>
+#import <CoreGraphics/CoreGraphics.h>
+
+static const CGFloat width = 258, compact = 34, detail = 174;
+static NSPanel *bar;
+static NSRect host;
+static NSPoint grab;
+static BOOL expanded, dragging, zh;
+static CGFloat rightGap = 22, topGap = 58;
+static NSArray<NSString *> *values;
+static NSString *const bundle = @"com.openai.codex";
+
+// Coordinates below are in AppKit points, including on Retina displays.
+static void position(void) {
+    CGFloat height = expanded ? detail : compact;
+    CGFloat x = NSMaxX(host) - width - MAX(8, MIN(rightGap, host.size.width - width - 8));
+    CGFloat top = NSMaxY(host) - MAX(8, MIN(topGap, host.size.height - height - 8));
+    NSRect frame = NSMakeRect(round(x), round(top - height), width, height);
+    if (!NSEqualRects(bar.frame, frame)) {
+        [bar setFrame:frame display:YES];
+        [bar.contentView setNeedsDisplay:YES];
+        [bar invalidateShadow];
+    }
+}
+
+static void text(NSString *s, CGFloat x, CGFloat y, CGFloat w, CGFloat size,
+                 NSFontWeight weight, NSColor *ink, BOOL right) {
+    NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    style.alignment = right ? NSTextAlignmentRight : NSTextAlignmentLeft;
+    style.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSDictionary *attributes = @{NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:size weight:weight],
+                                  NSForegroundColorAttributeName:ink, NSParagraphStyleAttributeName:style};
+    [s drawInRect:NSMakeRect(x, y, w, 20) withAttributes:attributes];
+}
+
+@interface SpeedView : NSView
+@end
+@implementation SpeedView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)mouseDown:(NSEvent *)event {
+    if (event.clickCount == 2) {rightGap = 22; topGap = 58; position(); return;}
+    NSPoint m = NSEvent.mouseLocation;
+    grab = NSMakePoint(m.x - NSMinX(bar.frame), NSMaxY(bar.frame) - m.y);
+    dragging = YES;
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (!dragging) return;
+    NSPoint m = NSEvent.mouseLocation;
+    rightGap = NSMaxX(host) - m.x + grab.x - width;
+    topGap = NSMaxY(host) - m.y - grab.y;
+    position();
+}
+- (void)mouseUp:(NSEvent *)event {dragging = NO;}
+- (void)drawRect:(NSRect)dirty {
+    BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:
+                  @[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
+    NSColor *accent = dark ? [NSColor colorWithSRGBRed:.71 green:.68 blue:1 alpha:1] :
+                             [NSColor colorWithSRGBRed:.32 green:.26 blue:.83 alpha:1];
+    NSColor *ink = NSColor.labelColor, *muted = NSColor.secondaryLabelColor;
+    NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,.5,.5) xRadius:12 yRadius:12];
+    [[NSColor colorWithWhite:dark?.135:.995 alpha:.98] setFill]; [outline fill];
+    [NSColor.separatorColor setStroke];[outline stroke];
+    for (int i=0;i<3;i++) {
+        CGFloat x=11+i*5, h=6+i*4;
+        NSBezierPath *tick=[NSBezierPath bezierPath];
+        [tick moveToPoint:NSMakePoint(x,23)];[tick lineToPoint:NSMakePoint(x+3,23-h)];
+        tick.lineWidth=3.0;[[accent colorWithAlphaComponent:.48+.25*i] setStroke];[tick stroke];
+    }
+    text(zh?@"上次":@"Last",32,10,27,11,NSFontWeightMedium,muted,NO);
+    text(values[0],58,8,61,14,NSFontWeightSemibold,ink,YES);
+    text(@"tok/s",124,10,35,11,NSFontWeightMedium,muted,NO);
+    [[NSColor colorWithWhite:dark?.27:.9 alpha:1] setFill];NSRectFill(NSMakeRect(162,10,1,14));
+    text(zh?@"缓存":@"Cache",170,10,36,11,NSFontWeightRegular,muted,NO);
+    text(values[1],201,9,46,12,NSFontWeightSemibold,accent,YES);
+    if (!expanded) return;
+    [[NSColor colorWithWhite:dark?.27:.9 alpha:1] setFill];NSRectFill(NSMakeRect(12,34,width-24,1));
+    NSArray *labels = zh?@[@"最近单次均速",@"输入 Token",@"输出 Token",@"合计 Token"]:
+                         @[@"Latest response",@"Input tokens",@"Output tokens",@"Total tokens"];
+    for (int i=0;i<4;i++) {
+        text(labels[i],13,45+i*24,109,12,NSFontWeightRegular,muted,NO);
+        text(values[i+2],137,45+i*24,108,12,NSFontWeightMedium,ink,YES);
+    }
+    text(values[6],13,144,216,11,NSFontWeightMedium,accent,NO);
+}
+@end
+
+void setupBar(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [NSApp finishLaunching];
+        zh = [[NSLocale.preferredLanguages firstObject] hasPrefix:@"zh"];
+        values = [@[@"—",@"—",@"—",@"0",@"0",@"0",@""] retain];
+        bar = [[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,width,compact)
+            styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO];
+        bar.opaque=NO; bar.backgroundColor=NSColor.clearColor; bar.hasShadow=YES;
+        bar.hidesOnDeactivate=NO; bar.floatingPanel=YES; bar.level=NSFloatingWindowLevel;
+        bar.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|
+            NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorIgnoresCycle;
+        bar.contentView=[[[SpeedView alloc] initWithFrame:bar.contentView.bounds] autorelease];
+        [bar.contentView setAccessibilityElement:YES];
+        [bar.contentView setAccessibilityRole:NSAccessibilityStaticTextRole];
+    }
+}
+int isChinese(void) { return zh; }
+void showValues(const char *a,const char *b,const char *c,const char *d,const char *e,const char *f,const char *g) {
+    @autoreleasepool {
+        [values release]; values=[@[@(a),@(b),@(c),@(d),@(e),@(f),@(g)] retain];
+        [bar.contentView setAccessibilityLabel:[@"Codex Speedbar " stringByAppendingString:[values componentsJoinedByString:@" "]]];
+        [bar.contentView setNeedsDisplay:YES];
+    }
+}
+
+// Only window geometry and process identity are used. No image capture or AX.
+static BOOL boundsFor(pid_t pid, NSRect *result) {
+    CFArrayRef all=CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID);
+    if (!all) return NO;
+    BOOL found=NO;
+    for (NSDictionary *w in (NSArray *)all) {
+        if ([w[(id)kCGWindowOwnerPID] intValue]!=pid || [w[(id)kCGWindowLayer] intValue]!=0 ||
+            [w[(id)kCGWindowAlpha] doubleValue]<=0) continue;
+        CGRect r;
+        if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)w[(id)kCGWindowBounds],&r) ||
+            r.size.width<width+20 || r.size.height<detail+24) continue;
+        r.origin.y=NSMaxY([[NSScreen screens] firstObject].frame)-CGRectGetMaxY(r);
+        *result=r;found=YES;break;
+    }
+    CFRelease(all);return found;
+}
+int tickBar(int direct) {
+    @autoreleasepool {
+        NSDate *until=[NSDate dateWithTimeIntervalSinceNow:bar.visible?.08:.35];
+        do {
+            NSEvent *event=[NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
+            if (!event) break;
+            [NSApp sendEvent:event];
+        } while (until.timeIntervalSinceNow>0);
+        [NSApp updateWindows];
+        NSRunningApplication *app=NSWorkspace.sharedWorkspace.frontmostApplication;
+        if (![app.bundleIdentifier isEqual:bundle]||!boundsFor(app.processIdentifier,&host)) {
+            if (bar.visible) [bar orderOut:nil];
+            dragging=expanded=NO;
+            if (direct && [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle].count==0) return -1;
+            return 0;
+        }
+        if (!dragging) expanded=bar.visible&&NSPointInRect(NSEvent.mouseLocation,bar.frame);
+        position(); if (!bar.visible) [bar orderFrontRegardless];
+        return 1;
+    }
+}
+// Render a fixed sample directly into a bitmap for local development tests.
+void drawFixture(void) {
+    @autoreleasepool {
+        zh=YES;expanded=YES;host=NSMakeRect(0,0,850,600);position();
+        NSView *v=bar.contentView;
+        NSBitmapImageRep *rep=[v bitmapImageRepForCachingDisplayInRect:v.bounds];
+        [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
+        NSData *data=[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        [[NSFileHandle fileHandleWithStandardOutput] writeData:data];
+    }
+}

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "speedbar-overlay": {
+      "type": "stdio",
+      "cwd": ".",
+      "env_vars": [
+        "CODEX_HOME"
+      ],
+      "command": "./bin/speedbar"
+    }
+  }
+}
