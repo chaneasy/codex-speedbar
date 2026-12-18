@@ -11,7 +11,7 @@ Codex Speedbar follows the selected local chat in Codex Desktop. Switch chats to
 <p align="center">
   <img src="docs/images/speedbar-en.png" width="280" alt="Expanded Speedbar showing a live estimate of 52.3 tokens per second and a 94.2% cache hit rate">
   <br>
-  <sub>Expanded macOS view with sample data · <a href="docs/images/speedbar-live.gif">Live icon animation</a> · <a href="docs/ui/README.md">UI specification (Chinese)</a></sub>
+  <sub>Expanded macOS view with sample data · <a href="docs/images/speedbar-live.gif">Live icon animation</a> · <a href="docs/images/speedbar-trend.gif">Animated speed trend</a> · <a href="docs/ui/README.md">UI specification (Chinese)</a></sub>
 </p>
 
 ## Install from GitHub
@@ -49,6 +49,7 @@ codex plugin marketplace add chaneasy/codex-speedbar
 
 ### What the numbers mean
 
+- **Speed trend** shows up to 24 seconds of the current turn’s header readings on hover. The dot marks the latest reading. The range shows the minimum and maximum, with ≈ if any sample was estimated. A steady speed draws a flat line. The plot freezes when the turn ends and clears on the next turn, a chat switch or when the meter hides. Samples stay in memory. Reduced motion keeps sample updates and disables scrolling and pulsing. On short screens the meter prioritizes the original statistics.
 - **Est.** means no valid request in this turn has settled yet. From the main thread’s last ten valid requests lasting at least 500 ms, the meter uses those from the same model within ten minutes. The reference rate is total output divided by total time. With no reference it shows Measuring…
 - **Live** tracks the main thread’s request average for this turn. It holds the measured value during tool execution. Subagents contribute only to session usage and cache totals. For a pending request with a reference, the meter divides (measured output + reference rate × estimated seconds) by (measured request seconds + estimated seconds). Estimated seconds are capped at the mean reference duration. The estimate is replaced when usage arrives and never enters usage or history.
 - **Final request** divides output by the main chat’s request duration, including the first-token wait. A tool result, stream error or end-of-stream marker after output without new usage resets the start time. Unmarked retry delays can still count. Missing, nonpositive or over-15-minute intervals count only toward usage. Output includes reasoning once.

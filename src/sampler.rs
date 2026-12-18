@@ -1,6 +1,6 @@
 //! One blocking worker. Reads never queue behind animation frames. Invalidating
 //! a generation on hide prevents a late result from resurfacing after a switch.
-use crate::platform;
+use crate::{platform, trend::Trend};
 use speedbar::{Monitor, Snapshot};
 use std::{
     path::PathBuf,
@@ -49,6 +49,7 @@ pub struct Sampler {
     dirty: bool,
     path: Option<PathBuf>,
     snapshot: Option<Snapshot>,
+    pub trend: Trend,
 }
 impl Sampler {
     pub fn new(home: PathBuf) -> Self {
@@ -62,6 +63,7 @@ impl Sampler {
             dirty: false,
             path: None,
             snapshot: None,
+            trend: Trend::default(),
         }
     }
     pub fn hide(&mut self) {
@@ -70,6 +72,7 @@ impl Sampler {
             self.epoch += 1;
             self.last = None;
             self.snapshot = None;
+            self.trend = Trend::default();
             self.dirty = false;
             if self.path.take().is_some() {
                 platform::watch(None);
@@ -88,6 +91,8 @@ impl Sampler {
         if let Ok(result) = w.results.try_recv() {
             self.busy = false;
             if result.epoch == self.epoch {
+                self.trend
+                    .observe(&result.value, now, self.path != result.path);
                 if self.path != result.path {
                     platform::watch(result.path.as_deref());
                     self.path = result.path;

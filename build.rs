@@ -4,7 +4,7 @@ fn main() {
             // Keep LLVM-MinGW's unwind runtime inside the standalone plugin.
             println!("cargo:rustc-link-arg=-static");
         }
-        for path in ["native/bar.h", "native/bar_windows.c"] {
+        for path in ["native/bar.h", "native/trend.h", "native/bar_windows.c"] {
             println!("cargo:rerun-if-changed={path}");
         }
         cc::Build::new()
@@ -29,7 +29,7 @@ fn main() {
             "cargo:rustc-link-search=native={}/lib/darwin",
             String::from_utf8_lossy(&resource.stdout).trim()
         );
-        for path in ["native/bar.h", "native/bar_darwin.m"] {
+        for path in ["native/bar.h", "native/trend.h", "native/bar_darwin.m"] {
             println!("cargo:rerun-if-changed={path}");
         }
         cc::Build::new()

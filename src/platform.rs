@@ -1,4 +1,5 @@
 //! Narrow ABI shared by the native renderers. The main thread owns the window.
+use crate::trend::{Frame, Point};
 use serde::{Deserialize, Serialize};
 use speedbar::{motion::Stroke, view::View};
 use std::{
@@ -28,6 +29,15 @@ unsafe extern "C" {
     fn isChinese() -> c_int;
     fn reduceMotion() -> c_int;
     fn setIconBars(frame: *const Stroke);
+    fn setTrend(
+        points: *const Point,
+        count: c_int,
+        low: f64,
+        high: f64,
+        estimated: c_int,
+        active: c_int,
+        pulse: f64,
+    );
     fn showValues(
         fields: *const *const c_char,
         count: c_int,
@@ -81,6 +91,21 @@ pub fn icon(frame: &[Stroke; 3]) {
 #[cfg(target_os = "macos")]
 pub fn fixture(zh: bool, value: f64, dark: bool, up: bool) {
     unsafe { drawFixture(zh.into(), value, dark.into(), up.into()) }
+}
+pub fn trend(frame: &Frame) {
+    let points = frame.points();
+    // Both native windows copy the slice before returning to the event loop.
+    unsafe {
+        setTrend(
+            points.as_ptr(),
+            points.len() as c_int,
+            frame.low,
+            frame.high,
+            frame.estimated.into(),
+            frame.active.into(),
+            frame.pulse,
+        )
+    }
 }
 pub fn display(view: &View, zh: bool) {
     // Pointers are formed only after the last allocation. Both renderers copy

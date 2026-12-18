@@ -9,6 +9,9 @@ int tickBar(int direct, int moving, int pulse);
 void presentBar(double fraction);
 typedef struct { double x, dx, dy, alpha; } IconStroke;
 void setIconBars(const IconStroke *frame);
+typedef struct { double x, y; } TrendPoint;
+void setTrend(const TrendPoint *points, int count, double low, double high,
+              int estimated, int active, double pulse);
 void showValues(char **fields, int count, int warn, const char *description);
 void drawFixture(int chinese, double fraction, int dark, int up);
 typedef struct { char display[64]; double right, top; } BarPosition;

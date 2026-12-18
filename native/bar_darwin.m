@@ -2,6 +2,7 @@
 
 #import <Cocoa/Cocoa.h>
 #include "bar.h"
+#include "trend.h"
 #import <QuartzCore/QuartzCore.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ColorSync/ColorSync.h>
@@ -10,7 +11,8 @@
 
 enum { detailRows = 5, stripTop = 80 + detailRows * 17, sectionHeight = stripTop + 43,
        fieldsPerSection = 6 + 2 * detailRows + 3, valueCount = 5 + 2 * fieldsPerSection };
-static const CGFloat width = 280, compact = 36, detail = 36 + 2 * sectionHeight + 30;
+enum { width = 280, compact = 36, baseHeight = compact + 2 * sectionHeight + 30 };
+static CGFloat detail = baseHeight;
 static NSPanel *bar;
 static CADisplayLink *displayLink API_AVAILABLE(macos(14.0));
 static NSEvent *frameEvent;
@@ -111,6 +113,12 @@ static void finishDrag(NSPoint releasePoint) {
 
 // Coordinates below are in AppKit points, including on Retina displays.
 static void position(void) {
+    CGFloat next = baseHeight + (trendCount && workArea.size.height >= baseHeight+trendHeight+16 ? trendHeight : 0);
+    if (detail != next) {
+        detail = next;
+        [labels release]; labels=nil;
+        [bar.contentView setNeedsDisplay:YES];
+    }
     CGFloat height = round(compact + progress*(detail-compact));
     CGFloat x = NSMaxX(workArea) - width - MAX(8, MIN(rightGap, workArea.size.width - width - 8));
     CGFloat inset = MAX(8, MIN(topGap, workArea.size.height - compact - 8));
@@ -161,6 +169,52 @@ static void text(NSString *s, CGFloat x, CGFloat center, CGFloat w, CGFloat size
     [line drawInRect:NSMakeRect(x,round(center-extent.height/2),MIN(w,ceil(extent.width)+1),ceil(extent.height))];
 }
 
+static NSRect trendRect(void) {
+    CGFloat y=expandUp ? bar.frame.size.height-compact-trendHeight : compact;
+    return NSMakeRect(10,y,260,trendHeight);
+}
+static void invalidateTrend(void) {
+    if (bar.frame.size.height>compact) [bar.contentView setNeedsDisplayInRect:trendRect()];
+}
+static void drawTrend(BOOL dark) {
+    if (!trendCount || detail==baseHeight) return;
+    CGFloat y=trendRect().origin.y;
+    NSColor *muted=rgb(dark?0xB5BFC7:0x536169);
+    NSColor *ink=trendActive?rgb(dark?0x62E4B7:0x00765B):muted;
+    NSString *title=zh?@"速度趋势 · 24 秒":@"Speed trend · 24s";
+    NSString *range=[NSString stringWithFormat:@"%@%.1f–%.1f tok/s",trendEstimated?@"≈":@"",trendLow,trendHigh];
+    text(title,14,y+15,108,11,NSFontWeightMedium,muted,NSTextAlignmentLeft,nil);
+    text(range,122,y+15,144,11,NSFontWeightRegular,muted,NSTextAlignmentRight,nil);
+    CGFloat left=16, right=264, bottom=y+58;
+    [rgb(dark?0x40494F:0xD9DFE3) setFill];
+    NSRectFill(NSMakeRect(left,bottom,right-left,1));
+    NSBezierPath *path=[NSBezierPath bezierPath];
+    CGFloat lastY=0;
+    for (int i=0;i<trendCount;i++) {
+        CGFloat x=left+(right-left)*trend[i].x;
+        lastY=y+28+trend[i].y*26;
+        if (!i) [path moveToPoint:NSMakePoint(x,lastY)];
+        else [path lineToPoint:NSMakePoint(x,lastY)];
+    }
+    [path lineToPoint:NSMakePoint(right,lastY)];
+    path.lineWidth=1.75;
+    path.lineJoinStyle=NSLineJoinStyleRound;
+    path.lineCapStyle=NSLineCapStyleRound;
+    [ink setStroke]; [path stroke];
+    CGFloat firstX=left+(right-left)*trend[0].x;
+    [path lineToPoint:NSMakePoint(right,bottom)];
+    [path lineToPoint:NSMakePoint(firstX,bottom)];
+    [path closePath];
+    [[ink colorWithAlphaComponent:.10] setFill]; [path fill];
+    if (trendPulse>0) {
+        CGFloat r=3+3*trendPulse;
+        [[ink colorWithAlphaComponent:.3*(1-trendPulse)] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(right-r,lastY-r,2*r,2*r)] fill];
+    }
+    [ink setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(right-2.5,lastY-2.5,5,5)] fill];
+}
+
 static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BOOL expanded, BOOL up) {
     NSColor *ink=rgb(dark?0xF5F8FA:0x161D21), *muted=rgb(dark?0xB5BFC7:0x536169);
     NSColor *rule=rgb(dark?0x40494F:0xD9DFE3), *strip=rgb(dark?0x2E3439:0xEFF2F4);
@@ -179,7 +233,7 @@ static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BO
     text(zh?@"缓存命中":@"Cache hit",156,centerY,60,11,medium,ink,center,nil);
     text(v[2],216,centerY,54,13,bold,[v[2] isEqual:@"—"]?muted:accent,right,nil);
     if (!expanded) return;
-    CGFloat first=up ? 0 : compact;
+    CGFloat first=up ? 0 : compact+detail-baseHeight;
     [rule setFill]; NSRectFill(NSMakeRect(10,up ? header-1 : compact,260,1));
     NSArray *tokens = zh ? @[@"输入 Token", @"输出 Token", @"合计 Token"] :
                             @[@"Input tokens", @"Output tokens", @"Total tokens"];
@@ -293,6 +347,7 @@ static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BO
     }
     [labels drawInRect:full fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
               fraction:1 respectFlipped:YES hints:nil];
+    drawTrend(dark);
     // Fade only the moving reveal edge, leaving the header and digits crisp.
     CGFloat bottom = self.bounds.size.height;
     if (bottom < detail) {
@@ -519,7 +574,7 @@ int tickBar(int direct, int moving, int pulse) {
             if (direct && [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle].count==0) return -1;
             return 0;
         }
-        hover=workArea.size.height>=detail+16&&bar.visible&&NSPointInRect(NSEvent.mouseLocation,bar.frame);
+        hover=workArea.size.height>=baseHeight+16&&bar.visible&&NSPointInRect(NSEvent.mouseLocation,bar.frame);
         return hover?2:1;
     }
 }

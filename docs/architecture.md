@@ -11,6 +11,7 @@
 | 会话索引 | [selection.rs](../src/selection.rs) | 仅在采样线程中持有两个只读 SQLite 连接。数据库身份变化时重新打开。通过同一连接的 `PRAGMA data_version` 检查其他连接的提交。 |
 | 增量读取 | [reader.rs](../src/reader.rs) | 限定日志根目录，核对会话头，按文件身份和偏移量增量读取。每轮预算 32 MiB，每行上限 8 MiB。复用 64 KiB 读取缓冲区，最多保留 16 个已验证的日志句柄。 |
 | 指标 | [event.rs](../src/event.rs) · [metrics.rs](../src/metrics.rs) | 按行解析，去重并区分请求、问答与子会话。预估值只参与实时显示，完成的问答才写入会话时长统计。 |
+| 速度趋势 | [trend.rs](../src/trend.rs) · [trend.h](../native/trend.h) | 在主线程接收每次有效采样，按单调时钟合并半秒内的更新，最多保留最近 24 秒的 48 个点。展开时复用图标的帧时钟，独立传递归一化坐标、范围和动效状态。 |
 | 显示 | [view.rs](../src/view.rs) · [motion.rs](../src/motion.rs) | 生成中英文读数、无障碍描述、三条图标笔画和展开动画进度。 |
 | 系统窗口 | [platform.rs](../src/platform.rs) · [bar.h](../native/bar.h) | 窗口留在主线程。原生层接收 5 个顶栏字段、两组各 19 个详情字段和 3 个笔画参数。字符串在调用期间复制。 |
 

@@ -107,6 +107,28 @@ pub fn render() {
             }
         }
     }
+    let mut trend = crate::trend::Trend::default();
+    let start = Instant::now();
+    let now = start + Duration::from_millis(23500 + ms);
+    if s.live > 0. {
+        let samples = [
+            31., 32., 34., 33., 39., 42., 40., 46., 49., 47., 46., 44., 43., 45., 46., 44., 44.,
+            48., 51., 52., 50., 48., 47., 48., 48., 47., 45., 43., 44., 42., 41., 42., 46., 49.,
+            51., 51., 48., 48., 49., 50., 49., 48., 50., 52., 54., 53., 52., 52.3,
+        ];
+        let updates = [51.2, 48.1, 47.5, 49.3, 50.7, 53.3, 54.0, 52.3];
+        let scale = s.live / 52.3;
+        let count = (ms / 500).min(updates.len() as u64) as usize;
+        for (i, speed) in samples
+            .into_iter()
+            .chain(updates.into_iter().take(count))
+            .enumerate()
+        {
+            s.live = speed * scale;
+            trend.observe(&s, start + Duration::from_millis(i as u64 * 500), false);
+        }
+    }
+    platform::trend(&trend.frame(now, reduced));
     let mut v = View::new(&s, zh);
     if s.last_at > 0 {
         v.fields[4] = if v.live { "10:24:39" } else { "10:24:36" }.into();

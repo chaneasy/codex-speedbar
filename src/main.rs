@@ -4,6 +4,7 @@ mod fixture;
 mod platform;
 mod protocol;
 mod sampler;
+mod trend;
 use speedbar::{
     motion::{Motion, icon},
     view::View,
@@ -129,7 +130,11 @@ fn main() {
                 }
                 let active = view.as_ref().is_some_and(|v| v.live) && !reduced;
                 platform::icon(&icon(now.duration_since(start).as_millis() as u64, active));
-                platform::present(motion.update(now, state == 2, reduced));
+                let fraction = motion.update(now, state == 2, reduced);
+                if fraction > 0. {
+                    platform::trend(&sampler.trend.frame(now, reduced));
+                }
+                platform::present(fraction);
             }
             _ => break,
         }

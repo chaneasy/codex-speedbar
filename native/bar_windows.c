@@ -5,13 +5,16 @@
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
 #include "bar.h"
+#include "trend.h"
 #include <math.h>
 #include <shellscalingapi.h>
 #include <string.h>
 #include <wchar.h>
 #include <windows.h>
 
-enum { width = 280, compact = 36, stripY = 165, section = 208, detail = 482, count = 43 };
+enum { width = 280, compact = 36, stripY = 165, section = 208,
+       baseHeight = compact + 2 * section + 30, count = 43 };
+static int detail = baseHeight;
 static HWND bar, owner;
 static HMONITOR pinned;
 static RECT area, frame;
@@ -304,6 +307,55 @@ static HFONT font(int id) {
                                 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     return fonts[id];
 }
+// Detail coordinates start at compact even when offset() moves them above the meter.
+static int trendTop(void) { return up ? detail - trendHeight : compact; }
+static void invalidateTrend(void) {
+    if (frame.bottom - frame.top <= px(compact)) return;
+    int y = trendTop(), d = offset(y);
+    RECT r = {px(10), px(y + 2) + d, px(270), px(y + trendHeight - 2) + d};
+    InvalidateRect(bar, &r, FALSE);
+}
+static void drawTrend(HDC dc, DWORD rule, DWORD muted, DWORD accent) {
+    if (!trendCount || detail == baseHeight) return;
+    int y = trendTop(), d = offset(y);
+    DWORD ink = reveal(trendActive ? accent : muted, y + 30);
+    wchar_t range[96];
+    swprintf(range, 96, L"%ls%.1f–%.1f tok/s", trendEstimated ? L"≈" : L"", trendLow, trendHigh);
+    label(dc, zh ? L"速度趋势 · 24 秒" : L"Speed trend · 24s", 14, y + 6, 108, 18, muted, font(1), DT_LEFT);
+    label(dc, range, 122, y + 6, 144, 18, muted, font(0), DT_RIGHT);
+    fill(dc, 16, y + 58, 248, 1, 0, rule);
+    POINT path[trendLimit + 3];
+    int left = px(16), right = px(264), bottom = px(y + 58) + d;
+    for (int i = 0; i < trendCount; i++) {
+        path[i].x = left + (int)round((right - left) * trend[i].x);
+        path[i].y = px(y + 28) + d + (int)round(px(26) * trend[i].y);
+    }
+    int tip = path[trendCount - 1].y;
+    path[trendCount] = (POINT){right, tip};
+    path[trendCount + 1] = (POINT){right, bottom};
+    path[trendCount + 2] = (POINT){path[0].x, bottom};
+    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(DC_BRUSH));
+    SetDCBrushColor(dc, color(blend(background, ink, .10)));
+    Polygon(dc, path, trendCount + 3);
+    HPEN pen = CreatePen(PS_SOLID, px(2), color(ink));
+    if (pen) {
+        SelectObject(dc, pen);
+        Polyline(dc, path, trendCount + 1);
+        SelectObject(dc, GetStockObject(NULL_PEN));
+        DeleteObject(pen);
+    }
+    if (trendPulse > 0) {
+        int r = (int)round(px(3) * (1 + trendPulse));
+        SetDCBrushColor(dc, color(blend(background, ink, .3 * (1 - trendPulse))));
+        Ellipse(dc, right - r, tip - r, right + r, tip + r);
+    }
+    SetDCBrushColor(dc, color(ink));
+    int r = px(3);
+    Ellipse(dc, right - r, tip - r, right + r, tip + r);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+}
 static void paint(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC dst = BeginPaint(hwnd, &ps);
@@ -346,14 +398,22 @@ static void paint(HWND hwnd) {
                                zh ? L"输出 Token" : L"Output tokens",
                                zh ? L"合计 Token" : L"Total tokens"};
     if (h > px(compact)) {
+        if (up)
+            paintRect(dc, (RECT){px(10), offset(0) - px(1), px(270), offset(0)}, 0, rule);
+        else if (detail > baseHeight)
+            fill(dc, 10, compact, 260, 1, 0, rule);
+        // Icon and plot updates share one paint event. Skip the statistics below them.
+        drawTrend(dc, rule, muted, accent);
+        if (h == px(detail) && detail > baseHeight &&
+            (up ? r.top >= h - px(compact + trendHeight) : r.bottom <= px(compact + trendHeight)))
+            goto finish;
+        int first = compact + (up ? 0 : detail - baseHeight);
         for (int g = 0; g < 2; g++) {
-            int y = compact + g * section;
+            int y = first + g * section;
             wchar_t(*v)[128] = values + 5 + 19 * g;
             if (offset(y) + px(y) >= h)
                 break;
-            if (!g && up)
-                paintRect(dc, (RECT){px(10), offset(0) - px(1), px(270), offset(0)}, 0, rule);
-            else
+            if (g || !up)
                 fill(dc, 10, y, 260, 1, 0, rule);
             label(dc, v[0], 14, y + 1, 95, 28, ink, font(2), DT_LEFT);
             label(dc, v[1], 109, y + 1, 157, 28, muted, font(0), DT_RIGHT);
@@ -393,10 +453,12 @@ static void paint(HWND hwnd) {
                       DT_CENTER);
             }
         }
-        fill(dc, 10, detail - 30, 260, 1, 0, rule);
-        label(dc, values[3], 14, detail - 30, 190, 30, warn ? warning : muted, font(0), DT_LEFT);
-        label(dc, values[4], 206, detail - 30, 60, 30, muted, font(0), DT_RIGHT);
+        int footer = first + 2 * section;
+        fill(dc, 10, footer, 260, 1, 0, rule);
+        label(dc, values[3], 14, footer, 190, 30, warn ? warning : muted, font(0), DT_LEFT);
+        label(dc, values[4], 206, footer, 60, 30, muted, font(0), DT_RIGHT);
     }
+finish:
     if (bitmap) {
         BitBlt(dst, 0, 0, w, h, mem, 0, 0, SRCCOPY);
         SelectObject(mem, prev);
@@ -461,6 +523,9 @@ void setupBar(void) {
 }
 void presentBar(double fraction) {
     progress = fraction;
+    detail = baseHeight;
+    if (trendCount && area.bottom - area.top >= px(baseHeight + trendHeight + 12))
+        detail += trendHeight;
     int w = px(width), h = px(compact) + (int)round((px(detail) - px(compact)) * progress);
     int gap = px(6), height = area.bottom - area.top;
     int x = max(area.left + gap, area.right - max(gap, dx) - w);
@@ -525,5 +590,5 @@ int tickBar(int direct, int moving, int pulse) {
     }
     POINT mouse;
     GetCursorPos(&mouse);
-    return focused && area.bottom - area.top >= px(detail + 12) && PtInRect(&frame, mouse) ? 2 : 1;
+    return focused && area.bottom - area.top >= px(baseHeight + 12) && PtInRect(&frame, mouse) ? 2 : 1;
 }
