@@ -110,8 +110,9 @@ pub fn trend(frame: &Frame) {
 pub fn display(view: &View, zh: bool) {
     // Pointers are formed only after the last allocation. Both renderers copy
     // the strings synchronously, before the backing buffer goes out of scope.
-    let mut bytes = Vec::with_capacity(1024);
-    let offsets = view.fields.each_ref().map(|s| {
+    let mut bytes = Vec::with_capacity(96);
+    let offsets = [0, 1, 2].map(|index| {
+        let s = &view.fields[index];
         let pos = bytes.len();
         bytes.extend_from_slice(s.as_bytes());
         bytes.push(0);

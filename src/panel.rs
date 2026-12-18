@@ -1,9 +1,9 @@
-//! One layout, hit map and selection model shared by the two native windows.
+//! One layout, hit map and selection model shared by both native renderers.
 use crate::sampler::Sampler;
 use speedbar::{
     Snapshot,
     requests::{Details, Request},
-    view::{compact, count, hit, seconds, time},
+    view::{View, compact, count, duration, grouped, hit, time},
 };
 use std::{fmt::Write, sync::Arc};
 
@@ -11,16 +11,15 @@ mod layout;
 use layout::Scene;
 unsafe extern "C" {
     fn takePanelEvent(x: *mut i32, y: *mut i32) -> i32;
-    fn showPanel(items: *const layout::Item, count: i32);
+    fn showPanel(items: *const layout::Item, count: i32, height: i32);
     fn hidePanel();
     fn exportPanel(bytes: *const u8, length: i32, json: i32) -> i32;
-    #[cfg(target_os = "macos")]
-    fn drawPanelFixture(dark: i32);
 }
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     #[default]
     Overview,
+    History,
     Requests,
     Tasks,
 }
@@ -36,82 +35,82 @@ enum Sort {
 enum Action {
     Tab(Tab),
     Select(usize),
+    Back,
     Task(usize),
-    Model,
-    Group,
     Sort(Sort),
-    Reset,
-    Range,
+    ToggleRange,
+    Range(usize),
     Prev,
     Next,
     Export(bool),
 }
-const PAGE: usize = 10;
 #[derive(Default)]
 pub struct Panel {
-    pub open: bool,
     tab: Tab,
     sort: Sort,
     ascending: bool,
-    grouped: bool,
+    range_open: bool,
     page: usize,
     pages: usize,
     selected: Option<usize>,
     task: Option<usize>,
-    model: Option<Arc<str>>,
     range: usize,
     revision: u64,
     data: Option<Arc<Details>>,
-    snapshot: Option<Snapshot>,
     dirty: bool,
     message: Option<bool>,
     scene: Scene,
 }
 impl Panel {
     pub fn close(&mut self) {
-        if self.open {
+        if !self.scene.items.is_empty() {
             unsafe { hidePanel() };
             *self = Self::default();
         }
     }
+    pub fn needs_details(&self) -> bool {
+        self.tab != Tab::Overview
+    }
     pub fn events(&mut self, sampler: &mut Sampler) {
+        let inspecting = self.needs_details();
         let (mut x, mut y) = (0, 0);
-        let event = unsafe { takePanelEvent(&mut x, &mut y) };
-        if event == 1 {
-            sampler.request_details();
-            self.open = true;
-            self.dirty = true;
-            return;
-        }
-        if !self.open {
-            return;
-        }
-        let action = match event {
-            2 => self.scene.pick(x, y),
-            3 => Some(Action::Prev),
-            4 => Some(Action::Next),
-            5 => {
-                self.close();
-                sampler.details = None;
+        let action = match unsafe { takePanelEvent(&mut x, &mut y) } {
+            1 if self.tab == Tab::Overview => {
+                self.dirty |= self.scene.hover(x, y);
                 None
             }
+            2 => self.click(x, y),
+            3 if self.selected.is_none() && self.page > 0 => Some(Action::Prev),
+            4 if self.selected.is_none() && self.page + 1 < self.pages => Some(Action::Next),
             _ => None,
         };
         if let Some(a) = action {
             self.apply(a);
         }
+        if !inspecting && self.needs_details() {
+            sampler.request_details();
+        } else if !self.needs_details() {
+            sampler.details = None;
+        }
+    }
+    fn click(&self, x: i32, y: i32) -> Option<Action> {
+        let hit = self.scene.pick(x, y);
+        // A click outside the open menu dismisses it without activating the
+        // chart or export controls underneath. Tabs remain directly usable.
+        if self.range_open && !matches!(hit, Some(Action::Range(_) | Action::Tab(_))) {
+            return Some(Action::ToggleRange);
+        }
+        hit
     }
     fn apply(&mut self, a: Action) {
         self.dirty = true;
         self.message = None;
         match a {
             Action::Tab(tab) => {
-                if self.tab == Tab::Overview && tab == Tab::Requests {
-                    self.reset();
-                }
+                self.reset();
                 self.tab = tab;
-                self.page = 0;
             }
+            Action::Back => self.selected = None,
             Action::Select(n) => {
                 if self.tab != Tab::Requests {
                     self.reset();
@@ -126,32 +125,16 @@ impl Panel {
             }
             Action::Prev => self.page = self.page.saturating_sub(1),
             Action::Next => self.page = (self.page + 1).min(self.pages.saturating_sub(1)),
-            Action::Range => self.range = (self.range + 1) % 3,
-            Action::Model => {
-                if let Some(d) = &self.data {
-                    let mut models: Vec<_> = d.rows.iter().map(|r| &r.model).collect();
-                    models.sort_unstable();
-                    models.dedup();
-                    let i = self
-                        .model
-                        .as_ref()
-                        .and_then(|m| models.iter().position(|v| *v == m))
-                        .map_or(0, |i| i + 1);
-                    self.model = models.get(i).map(|m| Arc::clone(m));
-                }
-                self.page = 0;
-                self.selected = None;
-            }
-            Action::Group => {
-                self.grouped = !self.grouped;
-                self.page = 0;
+            Action::ToggleRange => self.range_open = !self.range_open,
+            Action::Range(i) => {
+                self.range = i;
+                self.range_open = false;
             }
             Action::Sort(s) => {
                 self.ascending = self.sort == s && !self.ascending;
                 self.sort = s;
                 self.page = 0;
             }
-            Action::Reset => self.reset(),
             Action::Export(json) => {
                 if let Some(d) = &self.data {
                     let rows = if self.tab == Tab::Requests {
@@ -179,10 +162,9 @@ impl Panel {
     }
     fn reset(&mut self) {
         self.task = None;
-        self.model = None;
+        self.range_open = false;
         self.page = 0;
         self.selected = None;
-        self.grouped = false;
         self.sort = Sort::Time;
         self.ascending = false;
     }
@@ -191,18 +173,9 @@ impl Panel {
             .rows
             .iter()
             .rev()
-            .filter(|r| {
-                self.model.as_ref().is_none_or(|m| *m == r.model)
-                    && self.task.is_none_or(|t| t == r.task)
-            })
+            .filter(|r| self.task.is_none_or(|t| t == r.task))
             .collect();
         rows.sort_by(|a, b| {
-            if self.grouped {
-                let g = a.task.cmp(&b.task).then(b.turn.cmp(&a.turn));
-                if !g.is_eq() {
-                    return g;
-                }
-            }
             let key = |r: &Request| match self.sort {
                 Sort::Time => Some(r.end as f64),
                 Sort::Speed => r.speed(),
@@ -222,10 +195,7 @@ impl Panel {
         });
         rows
     }
-    pub fn refresh(&mut self, sampler: &Sampler, zh: bool) {
-        if !self.open {
-            return;
-        }
+    pub fn refresh(&mut self, sampler: &Sampler, view: &View, zh: bool, changed: bool) {
         if self.revision != sampler.revision || (self.data.is_some() && sampler.details.is_none()) {
             self.reset();
             self.message = None;
@@ -237,37 +207,40 @@ impl Panel {
             (None, None) => true,
             _ => false,
         };
-        // Interpolated header speeds never enter this view. Repaint on settlement,
-        // status changes and user input, independently of the icon frame clock.
-        let mut snapshot = sampler.snapshot;
-        if let Some(s) = &mut snapshot {
-            s.live = 0.;
+        if changed || self.dirty || !same || self.scene.items.is_empty() {
+            self.data = sampler.details.clone();
+            self.draw(
+                &sampler.snapshot.unwrap_or_else(Snapshot::unselected),
+                view,
+                zh,
+            );
         }
-        if !self.dirty && same && self.snapshot == snapshot {
-            return;
-        }
-        self.data = sampler.details.clone();
-        self.snapshot = snapshot;
-        self.draw(zh);
     }
-    fn draw(&mut self, zh: bool) {
+    fn draw(&mut self, snapshot: &Snapshot, view: &View, zh: bool) {
         self.dirty = false;
         let mut scene = std::mem::take(&mut self.scene);
-        scene.render(self, zh);
-        // The native window immediately copies these fixed-size commands.
-        unsafe { showPanel(scene.items.as_ptr(), scene.items.len() as i32) };
+        scene.render(self, snapshot, view, zh);
+        unsafe { showPanel(scene.items.as_ptr(), scene.items.len() as i32, scene.height) };
         self.scene = scene;
     }
     #[cfg(target_os = "macos")]
-    pub fn fixture(tab: Tab, d: Details, s: Snapshot, zh: bool, dark: bool) {
+    pub fn fixture(
+        tab: Tab,
+        data: Option<Details>,
+        s: &Snapshot,
+        view: &View,
+        zh: bool,
+        preview: crate::fixture::Preview,
+    ) {
         let mut p = Self {
             tab,
-            data: (!s.unavailable && !s.no_selection && !s.catching_up).then(|| Arc::new(d)),
-            snapshot: Some(s),
+            data: data.map(Arc::new),
+            selected: preview.selected,
+            range_open: preview.range_open,
             ..Self::default()
         };
-        p.draw(zh);
-        unsafe { drawPanelFixture(dark.into()) };
+        p.scene.help = preview.help;
+        p.draw(s, view, zh);
     }
 }
 fn export(rows: &[&Request], json: bool) -> String {
@@ -360,56 +333,106 @@ mod tests {
         }
         Panel {
             data: Some(Arc::new(d)),
-            snapshot: Some(Snapshot {
-                samples: 28,
-                ..Default::default()
-            }),
             ..Default::default()
         }
     }
+    fn scene(p: &mut Panel) -> Scene {
+        let mut scene = Scene::default();
+        let s = Snapshot {
+            samples: 28,
+            ..Default::default()
+        };
+        scene.render(p, &s, &View::new(&s, true), true);
+        scene
+    }
     fn click(p: &mut Panel, x: i32, y: i32) {
-        let mut s = Scene::default();
-        s.render(p, true);
-        p.apply(s.pick(x, y).expect("missing hit target"));
+        p.scene = scene(p);
+        let a = p.click(x, y).expect("missing hit target");
+        p.apply(a);
     }
     #[test]
-    fn clicking_overview_and_paging_preserve_the_selected_request_on_append() {
+    fn overview_and_empty_states_do_not_need_request_history() {
+        let mut p = Panel::default();
+        assert!(!p.needs_details());
+        let mut scene = scene(&mut p);
+        assert_eq!(scene.height, 266);
+        assert!(scene.pick(13, 100).is_none());
+        for s in [
+            Snapshot::unselected(),
+            Snapshot::default(),
+            Snapshot::unavailable(),
+        ] {
+            scene.render(&mut p, &s, &View::new(&s, true), true);
+            assert_eq!(scene.height, 30);
+            assert!(scene.pick(172, 15).is_none());
+        }
+    }
+    #[test]
+    fn history_and_paging_preserve_the_selected_request_on_append() {
         let mut p = example();
-        click(&mut p, 400, 427);
+        click(&mut p, 105, 15);
+        assert!(p.tab == Tab::History && p.needs_details());
+        click(&mut p, 240, 47);
+        assert!(p.range_open);
+        assert_eq!(p.range, 0);
+        click(&mut p, 223, 99);
+        assert!(!p.range_open);
+        assert_eq!(p.range, 1);
+        click(&mut p, 265, 68);
         assert!(p.tab == Tab::Requests);
         assert_eq!(p.selected, Some(28));
-        click(&mut p, 436, 535);
-        click(&mut p, 200, 453);
-        assert_eq!(p.selected, Some(9));
+        click(&mut p, 36, 46);
+        click(&mut p, 90, 250);
+        click(&mut p, 100, 220);
+        assert_eq!(p.selected, Some(19));
         Arc::make_mut(p.data.as_mut().unwrap()).record(Request {
             number: 29,
             end: 150000,
             ..Default::default()
         });
-        Scene::default().render(&mut p, false);
-        assert_eq!((p.page, p.selected), (2, Some(9)));
-        click(&mut p, 320, 535);
+        scene(&mut p);
+        assert_eq!((p.page, p.selected), (2, Some(19)));
+        click(&mut p, 36, 46);
+        click(&mut p, 22, 250);
         assert_eq!((p.page, p.selected), (1, None));
     }
     #[test]
-    fn sorting_filtering_and_drilling_into_a_task_use_the_displayed_subset() {
+    fn sorting_and_drilling_into_a_task_use_the_displayed_subset() {
         let mut p = example();
         let data = p.data.clone().unwrap();
-        click(&mut p, 145, 26);
-        click(&mut p, 240, 120);
+        click(&mut p, 166, 15);
+        click(&mut p, 105, 44);
         assert_eq!(p.filtered(&data).last().unwrap().number, 25);
-        click(&mut p, 240, 120);
+        click(&mut p, 105, 44);
         assert_eq!(p.filtered(&data)[0].number, 1);
-        click(&mut p, 65, 80);
-        assert!(p.filtered(&data).iter().all(|r| r.task == 0));
-        click(&mut p, 230, 80);
-        assert!(p.grouped);
-        click(&mut p, 250, 26);
-        click(&mut p, 52, 191);
+        click(&mut p, 245, 15);
+        click(&mut p, 52, 111);
         assert_eq!(p.task, Some(1));
         assert_eq!(p.filtered(&data).len(), 14);
-        click(&mut p, 348, 80);
+        click(&mut p, 166, 15);
         assert_eq!(p.filtered(&data).len(), 28);
+    }
+    #[test]
+    fn range_menu_selects_one_option_and_consumes_outside_clicks() {
+        let mut p = example();
+        click(&mut p, 105, 15);
+        click(&mut p, 220, 47);
+        click(&mut p, 220, 123);
+        assert_eq!(p.range, 2);
+        assert!(!p.range_open);
+        for (x, y) in [(51, 113), (23, 148), (227, 250), (220, 47)] {
+            click(&mut p, 220, 47);
+            assert!(p.range_open);
+            click(&mut p, x, y);
+            assert!(!p.range_open && p.tab == Tab::History);
+            assert_eq!(p.range, 2);
+        }
+        click(&mut p, 220, 47);
+        click(&mut p, 200, 75);
+        assert_eq!(p.range, 0);
+        click(&mut p, 220, 47);
+        click(&mut p, 165, 15);
+        assert!(!p.range_open && p.tab == Tab::Requests);
     }
     #[test]
     fn exports_have_matching_columns_and_preserve_unknown_values() {

@@ -1,4 +1,4 @@
-//! Synthetic golden outputs from 0.2.1. Times in the fixture are UTC on
+//! Synthetic 0.2.1 cases with whole-second duration labels. Times in the fixture are UTC on
 //! 2025-01-01; localize them for the machine running the test.
 use chrono::{Local, NaiveDate, NaiveTime};
 use serde::Deserialize;

@@ -31,7 +31,7 @@ pub struct Point {
 }
 
 pub struct Frame {
-    points: [Point; LIMIT],
+    points: [Point; LIMIT + 1],
     len: usize,
     pub low: f64,
     pub high: f64,
@@ -102,7 +102,7 @@ impl Trend {
 
     pub fn frame(&self, now: Instant, reduced: bool) -> Frame {
         let mut frame = Frame {
-            points: [Point::default(); LIMIT],
+            points: [Point::default(); LIMIT + 1],
             len: self.readings.len(),
             low: 0.,
             high: 0.,
@@ -131,9 +131,28 @@ impl Trend {
                 .as_secs_f64()
                 .fract();
         }
+        // Keep the origin fixed for the first window. Once full, the trace
+        // scrolls beneath the right edge. The tip holds the latest value
+        // between samples without adding synthetic readings to the history.
+        let start = self.started.unwrap_or(last.at);
+        let elapsed = end.duration_since(start);
+        let offset = elapsed.saturating_sub(WINDOW);
+        let x = |at: Instant| {
+            at.duration_since(start)
+                .saturating_sub(offset)
+                .as_secs_f64()
+                / WINDOW.as_secs_f64()
+        };
         for (point, r) in frame.points.iter_mut().zip(&self.readings) {
-            point.x = (1. - end.duration_since(r.at).as_secs_f64() / WINDOW.as_secs_f64()).max(0.);
+            point.x = x(r.at);
             point.y = 0.5 - (r.speed - mid) / span;
+        }
+        if end > last.at {
+            frame.points[frame.len] = Point {
+                x: x(end),
+                y: frame.points[frame.len - 1].y,
+            };
+            frame.len += 1;
         }
         frame
     }
@@ -156,7 +175,7 @@ mod tests {
         let start = Instant::now();
         t.observe(&live(10.), start, false);
         t.observe(&live(21.), start + Duration::from_millis(80), false);
-        assert_eq!(t.frame(start + STEP, false).points().len(), 1);
+        assert_eq!(t.frame(start + STEP, true).points().len(), 1);
         for i in 1..=48 {
             t.observe(&live(21. + f64::from(i)), start + STEP * i, false);
         }
@@ -174,18 +193,36 @@ mod tests {
         t.observe(&live(50.), start + STEP, false);
         let later = start + STEP + Duration::from_millis(250);
         let f = t.frame(later, false);
+        assert_eq!(f.points()[0], Point { x: 0., y: 0.5 });
+        assert_eq!(f.points()[1].y, 0.5);
         assert_eq!(
-            f.points()[0],
+            f.points()[2],
             Point {
-                x: 1. - 0.75 / 24.,
+                x: 0.75 / 24.,
                 y: 0.5
             }
         );
-        assert_eq!(f.points()[1].y, 0.5);
         assert!(f.pulse > 0.);
         let still = t.frame(later, true);
         assert_eq!(still.points(), t.frame(start + STEP, true).points());
         assert_eq!(still.pulse, 0.);
+    }
+
+    #[test]
+    fn trace_fills_from_left_before_scrolling() {
+        let mut t = Trend::default();
+        let start = Instant::now();
+        t.observe(&live(10.), start, false);
+        assert_eq!(t.frame(start, false).points()[0].x, 0.);
+        t.observe(&live(20.), start + WINDOW / 2, false);
+        let half = t.frame(start + WINDOW / 2, false);
+        assert_eq!((half.points()[0].x, half.points()[1].x), (0., 0.5));
+        t.observe(&live(30.), start + WINDOW, false);
+        let full = t.frame(start + WINDOW, false);
+        assert_eq!((full.points()[0].x, full.points()[1].x), (0.5, 1.));
+        let scrolling = t.frame(start + WINDOW + STEP, false);
+        assert!(scrolling.points()[0].x < 0.5);
+        assert_eq!(scrolling.points().last().unwrap().x, 1.);
     }
 
     #[test]
@@ -223,6 +260,7 @@ mod tests {
         let next = t.frame(start + WINDOW, false);
         assert!(next.active && !next.estimated);
         assert_eq!((next.points().len(), next.low), (1, 70.));
+        assert_eq!(next.points()[0].x, 0.);
     }
 
     #[test]

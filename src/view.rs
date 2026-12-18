@@ -48,6 +48,7 @@ pub fn count(n: Option<i64>) -> Text {
     let (step, unit) = if n >= 999995 { (10000, 'M') } else { (10, 'K') };
     let rounded = n / step + i64::from(n % step >= step / 2);
     let (whole, frac) = (rounded / 100, rounded % 100);
+    let whole = grouped(whole);
     match frac {
         0 => format!("{whole}{unit}"),
         x if x % 10 == 0 => format!("{whole}.{}{unit}", x / 10),
@@ -61,6 +62,31 @@ pub fn hit(input: Option<i64>, cached: Option<i64>) -> Text {
         _ => EMPTY.into(),
     }
 }
+/// Format display integers only. Do not apply separators to exported data or IDs.
+pub fn grouped(n: impl ToString) -> String {
+    let mut digits = n.to_string();
+    let mut pos = digits.len();
+    let start = usize::from(digits.starts_with('-'));
+    while pos > start + 3 {
+        pos -= 3;
+        digits.insert(pos, ',');
+    }
+    digits
+}
+
+/// Round only after summing milliseconds. Keep sub-second work distinct from zero.
+pub fn duration(ms: Option<i64>) -> Text {
+    match ms {
+        Some(1..=999) => "<1 s".into(),
+        Some(t) if t >= 0 => {
+            let mut value = grouped(t / 1000 + i64::from(t % 1000 >= 500));
+            value.push_str(" s");
+            value.into()
+        }
+        _ => EMPTY.into(),
+    }
+}
+
 pub fn seconds(ms: Option<i64>) -> Text {
     match ms {
         None => EMPTY.into(),
@@ -124,7 +150,7 @@ impl View {
             f[12] = rate(avg, false);
             f[14] = rate(p.decode, true);
             f[16] = seconds(p.first);
-            f[18] = seconds(p.duration);
+            f[18] = duration(p.duration);
             if p.partial_cache {
                 f[19] = partial();
             }
@@ -144,11 +170,17 @@ impl View {
         );
         f[39] = f[2].clone();
         tokens(&mut f[40..], Some(s.input), Some(s.output));
-        f[29] = format!("{}{}", h.completed, l("", " 轮")).into();
+        f[29] = format!("{}{}", grouped(h.completed), l("", " 轮")).into();
         f[31] = rate(h.requests.value(), false);
         f[33] = rate(h.decodes.value(), true);
         if h.requests.samples > 0 {
-            f[32] = format!("{} ({}/{})", f[32], h.decodes.samples, h.requests.samples).into();
+            f[32] = format!(
+                "{} ({}/{})",
+                f[32],
+                grouped(h.decodes.samples),
+                grouped(h.requests.samples)
+            )
+            .into();
         }
         if h.timed.ms > 0 {
             f[27] = compact(
@@ -156,7 +188,7 @@ impl View {
                 false,
                 true,
             );
-            f[37] = seconds(Some(h.timed.ms));
+            f[37] = duration(Some(h.timed.ms));
         }
         if h.latencies > 0 {
             f[35] = seconds(Some(h.first / h.latencies));
@@ -246,5 +278,31 @@ impl View {
             let _ = write!(s, " {}", f[4]);
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duration_rounds_once_groups_digits_and_preserves_short_measurements() {
+        for (ms, expected) in [
+            (None, "—"),
+            (Some(0), "0 s"),
+            (Some(1), "<1 s"),
+            (Some(999), "<1 s"),
+            (Some(1499), "1 s"),
+            (Some(1500), "2 s"),
+            (Some(2499), "2 s"),
+            (Some(2500), "3 s"),
+            (Some(999_499), "999 s"),
+            (Some(999_500), "1,000 s"),
+            (Some(1_234_567_890), "1,234,568 s"),
+            (Some(i64::MAX), "9,223,372,036,854,776 s"),
+        ] {
+            assert_eq!(duration(ms), expected);
+        }
+        assert_eq!(seconds(Some(2_150)), "2.15 s");
     }
 }

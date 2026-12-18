@@ -1,147 +1,76 @@
-// Included by bar_darwin.m. Both windows share the same AppKit event loop.
-#import "panel.h"
-static NSPanel *inspector;
-static int panelAction, panelX, panelY;
-static pid_t hostPID;
-static void postPanel(int event) {
-    if (event == panelOpen && inspector.visible) {
-        [inspector makeKeyAndOrderFront:nil];
-        return;
-    }
-    panelAction = event;
-    wakeBar();
-}
-int takePanelEvent(int *x, int *y) {
-    *x = panelX;
-    *y = panelY;
-    int event = panelAction;
-    panelAction = 0;
-    return event;
-}
-@interface RequestPanel : NSPanel
-@end
-@implementation RequestPanel
-- (BOOL)canBecomeKeyWindow {
-    return YES;
-}
-- (void)cancelOperation:(id)sender {
-    (void)sender;
-    postPanel(panelClose);
-}
-- (void)performClose:(id)sender {
-    (void)sender;
-    postPanel(panelClose);
-}
-- (void)close {
-    [self orderOut:nil];
-    postPanel(panelClose);
-}
-- (void)sendEvent:(NSEvent *)event {
-    if (event.type == NSEventTypeKeyDown && event.keyCode == 53) {
-        postPanel(panelClose);
-        return;
-    }
-    [super sendEvent:event];
-}
-- (void)keyDown:(NSEvent *)event {
-    switch (event.keyCode) {
-    case 123:
-    case 116:
-        postPanel(panelPrev);
-        break;
-    case 124:
-    case 121:
-        postPanel(panelNext);
-        break;
-    default:
-        [super keyDown:event];
-        break;
+// Included by bar_darwin.m. The scene is part of the meter's cached text layer.
+int metricLabelWidth(const PanelItem *label) {
+    @autoreleasepool {
+        NSFont *font = [NSFont monospacedDigitSystemFontOfSize:label->h weight:NSFontWeightRegular];
+        NSAttributedString *line = [[[NSAttributedString alloc] initWithString:@(label->text)
+            attributes:@{NSFontAttributeName:font}] autorelease];
+        return (int)ceil(line.size.width);
     }
 }
-@end
-@interface RequestView : NSView {
-    NSData *scene;
-}
-- (void)setItems:(const PanelItem *)items count:(int)n;
-@end
-@implementation RequestView
-- (BOOL)isFlipped {
-    return YES;
-}
-- (BOOL)acceptsFirstMouse:(NSEvent *)event {
-    (void)event;
-    return YES;
-}
-- (BOOL)acceptsFirstResponder {
-    return YES;
-}
-- (void)dealloc {
-    [scene release];
-    [super dealloc];
-}
-- (void)setItems:(const PanelItem *)items count:(int)n {
-    [scene release];
-    scene = [[NSData alloc] initWithBytes:items length:sizeof(*items) * n];
-    [self setNeedsDisplay:YES];
-    [self.window invalidateCursorRectsForView:self];
-    NSMutableArray *names = [NSMutableArray array];
-    for (int i = 0; i < n; i++)
-        if (items[i].kind == panelText)
-            [names addObject:@(items[i].text)];
-    [self setAccessibilityLabel:[names componentsJoinedByString:@", "]];
-}
-- (void)resetCursorRects {
-    const PanelItem *items = scene.bytes;
-    for (NSUInteger i = 0; i < scene.length / sizeof(*items); i++) {
-        PanelItem a = items[i];
-        if (a.kind == panelHot)
-            [self addCursorRect:NSMakeRect(a.x, a.y, a.w, a.h) cursor:NSCursor.pointingHandCursor];
+static NSString *meterDescription;
+static void invalidatePanel(void) {
+    @autoreleasepool {
+        [labels release]; labels = nil;
+        [bar.contentView setNeedsDisplay:YES];
+        [bar invalidateCursorRectsForView:bar.contentView];
+        NSMutableArray *names = [NSMutableArray array];
+        if (meterDescription) [names addObject:meterDescription];
+        for (int i = 0; i < itemCount; i++)
+            if (items[i].kind == panelText || items[i].kind == panelTooltip)
+                [names addObject:@(items[i].text)];
+        [bar.contentView setAccessibilityLabel:[names componentsJoinedByString:@", "]];
     }
 }
-- (void)mouseDown:(NSEvent *)event {
-    (void)event;
-    [self.window makeFirstResponder:self];
-}
-- (void)mouseUp:(NSEvent *)event {
-    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    panelX = (int)p.x;
-    panelY = (int)p.y;
-    postPanel(panelClick);
-}
-- (void)scrollWheel:(NSEvent *)event {
-    static double next;
-    if (event.timestamp < next || event.momentumPhase || !event.scrollingDeltaY)
-        return;
-    next = event.timestamp + .20;
-    postPanel(event.scrollingDeltaY < 0 ? panelNext : panelPrev);
-}
-- (void)viewDidChangeEffectiveAppearance {
-    [super viewDidChangeEffectiveAppearance];
-    [self setNeedsDisplay:YES];
-}
-- (void)drawRect:(NSRect)dirty {
-    BOOL dark = [[self.effectiveAppearance
-        bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]]
-        isEqual:NSAppearanceNameDarkAqua];
+static void drawPanel(BOOL dark, int top) {
     NSColor *colors[] = {rgb(dark ? 0xF5F8FA : 0x161D21), rgb(dark ? 0xB5BFC7 : 0x536169),
                          rgb(dark ? 0x62E4B7 : 0x00765B), rgb(dark ? 0x2E3439 : 0xEFF2F4),
                          rgb(dark ? 0x40494F : 0xD9DFE3), rgb(dark ? 0x163F37 : 0xE2F5EE),
-                         rgb(dark ? 0xFFC77C : 0x915000)};
-    [rgb(dark ? 0x202427 : 0xFFFFFF) setFill];
-    NSRectFill(dirty);
-    const PanelItem *items = scene.bytes;
-    for (NSUInteger i = 0; i < scene.length / sizeof(*items); i++) {
+                         rgb(dark ? 0xFFC77C : 0x915000), rgb(dark ? 0x202427 : 0xFFFFFF)};
+    for (int i = 0; i < itemCount; i++) {
         PanelItem a = items[i];
+        a.y += top;
+        if (a.kind == panelLine) a.h += top;
         NSColor *color = colors[a.ink];
         switch (a.kind) {
         case panelText: {
+            if (a.style & 8) {
+                NSFont *font = [NSFont monospacedSystemFontOfSize:a.h weight:NSFontWeightRegular];
+                NSAttributedString *line = [[[NSAttributedString alloc] initWithString:@(a.text)
+                    attributes:@{NSFontAttributeName:font, NSForegroundColorAttributeName:color}] autorelease];
+                [line drawInRect:NSMakeRect(a.x, round(a.y - line.size.height/2), a.w, ceil(line.size.height))];
+                break;
+            }
             int align = a.style & 3;
             text(@(a.text), a.x, a.y, a.w, a.h,
                  a.style & 4 ? NSFontWeightSemibold : NSFontWeightRegular, color,
                  align == 2   ? NSTextAlignmentCenter
                  : align == 1 ? NSTextAlignmentRight
                               : NSTextAlignmentLeft,
-                 nil);
+                 a.style & 16 ? colors[1] : nil);
+            break;
+        }
+        case panelTooltip: {
+            NSAttributedString *tip;
+            NSSize size;
+            for (CGFloat fontSize = a.h; ; fontSize -= .5) {
+                tip = [[[NSAttributedString alloc] initWithString:@(a.text)
+                    attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:fontSize],
+                                 NSForegroundColorAttributeName:colors[7]}] autorelease];
+                size = tip.size;
+                if (size.width + 2*tipPadX <= a.w || fontSize <= 9) break;
+            }
+            CGFloat w = ceil(size.width) + 2*tipPadX, h = ceil(size.height) + 2*tipPadY;
+            CGFloat left = MAX(tipLeft, MIN(round(a.x - w/2), tipRight - w));
+            NSRect box = NSMakeRect(left, a.y - tipArrow - h, w, h);
+            [color setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:box xRadius:a.style yRadius:a.style] fill];
+            NSBezierPath *pointer = [NSBezierPath bezierPath];
+            [pointer moveToPoint:NSMakePoint(a.x - tipArrow, NSMaxY(box) - 1)];
+            [pointer lineToPoint:NSMakePoint(a.x, a.y)];
+            [pointer lineToPoint:NSMakePoint(a.x + tipArrow, NSMaxY(box) - 1)];
+            [pointer closePath];
+            [pointer fill];
+            [tip drawInRect:NSInsetRect(box, tipPadX, tipPadY)];
             break;
         }
         case panelBox: {
@@ -171,53 +100,6 @@ int takePanelEvent(int *x, int *y) {
         }
     }
 }
-@end
-static BOOL previewPanel;
-void showPanel(const PanelItem *items, int n) {
-    @autoreleasepool {
-        if (!inspector) {
-            inspector = [[RequestPanel alloc]
-                initWithContentRect:NSMakeRect(0, 0, panelWidth, panelHeight)
-                          styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                    NSWindowStyleMaskNonactivatingPanel
-                            backing:NSBackingStoreBuffered
-                              defer:NO];
-            inspector.title = @"Codex Speedbar";
-            inspector.releasedWhenClosed = NO;
-            inspector.hidesOnDeactivate = NO;
-            inspector.level = NSNormalWindowLevel;
-            inspector.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace |
-                                           NSWindowCollectionBehaviorFullScreenAuxiliary;
-            inspector.contentView = [[[RequestView alloc]
-                initWithFrame:NSMakeRect(0, 0, panelWidth, panelHeight)] autorelease];
-            [inspector.contentView setAccessibilityElement:YES];
-            [inspector.contentView setAccessibilityRole:NSAccessibilityGroupRole];
-        }
-        if (!inspector.visible && !previewPanel) {
-            NSRect area = bar.screen.visibleFrame;
-            if (NSIsEmptyRect(area))
-                area = NSScreen.mainScreen.visibleFrame;
-            CGFloat scale =
-                MIN(1, MIN((area.size.width - 16) / panelWidth, (area.size.height - 60) / panelHeight));
-            [inspector setContentSize:NSMakeSize(panelWidth * scale, panelHeight * scale)];
-            inspector.contentView.bounds = NSMakeRect(0, 0, panelWidth, panelHeight);
-            [inspector
-                setFrameOrigin:NSMakePoint(round(NSMidX(area) - inspector.frame.size.width / 2),
-                                           round(NSMidY(area) - inspector.frame.size.height / 2))];
-            [inspector makeKeyAndOrderFront:nil];
-            [inspector makeFirstResponder:inspector.contentView];
-        }
-        [(RequestView *)inspector.contentView setItems:items count:n];
-    }
-}
-void hidePanel(void) {
-    @autoreleasepool {
-        panelAction = 0;
-        [inspector orderOut:nil];
-        [inspector release];
-        inspector = nil;
-    }
-}
 int exportPanel(const char *bytes, int length, int json) {
     @autoreleasepool {
         NSSavePanel *save = [NSSavePanel savePanel];
@@ -229,16 +111,5 @@ int exportPanel(const char *bytes, int length, int json) {
                                                                 error:nil]
                    ? 1
                    : -1;
-    }
-}
-void drawPanelFixture(int dark) {
-    @autoreleasepool {
-        inspector.appearance =
-            [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
-        NSView *view = inspector.contentView;
-        NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
-        [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
-        [[NSFileHandle fileHandleWithStandardOutput]
-            writeData:[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}]];
     }
 }

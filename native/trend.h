@@ -1,6 +1,6 @@
 // Shared display state. Rust owns the sampling clock and normalizes both axes.
 #include <string.h>
-enum { trendHeight = 66, trendLimit = 48 };
+enum { trendHeight = 50, trendLimit = 49 };
 static TrendPoint trend[trendLimit];
 static int trendCount, trendActive, trendEstimated;
 static double trendLow, trendHigh, trendPulse;

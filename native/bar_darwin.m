@@ -9,10 +9,9 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-enum { detailRows = 5, stripTop = 80 + detailRows * 17, sectionHeight = stripTop + 43,
-       fieldsPerSection = 6 + 2 * detailRows + 3, valueCount = 5 + 2 * fieldsPerSection };
-enum { width = 280, compact = 36, baseHeight = compact + 2 * sectionHeight + 30 };
-static CGFloat detail = baseHeight;
+#import "panel.h"
+enum { width = 280, compact = 36, valueCount = 3 };
+static CGFloat detail = compact;
 static NSPanel *bar;
 static CADisplayLink *displayLink API_AVAILABLE(macos(14.0));
 static NSEvent *frameEvent;
@@ -35,7 +34,7 @@ static BOOL expandUp;
 
 static NSRect iconRect(void) {
     CGFloat offset=expandUp ? bar.frame.size.height-compact : 0;
-    return NSMakeRect(8,8+offset,20,20);
+    return NSMakeRect(8,7+offset,20,20);
 }
 static NSArray<NSString *> *values;
 static NSString *const bundle = @"com.openai.codex";
@@ -113,6 +112,7 @@ static void finishDrag(NSPoint releasePoint) {
 
 // Coordinates below are in AppKit points, including on Retina displays.
 static void position(void) {
+    CGFloat baseHeight = compact + panelHeight;
     CGFloat next = baseHeight + (trendCount && workArea.size.height >= baseHeight+trendHeight+16 ? trendHeight : 0);
     if (detail != next) {
         detail = next;
@@ -147,7 +147,7 @@ static NSColor *rgb(unsigned hex) {
     return [NSColor colorWithSRGBRed:(hex>>16)/255.0 green:((hex>>8)&255)/255.0 blue:(hex&255)/255.0 alpha:1];
 }
 
-// Center the typographic line in each slot. Keep the suffix on the same baseline.
+// Center the typographic line in each slot.
 static void text(NSString *s, CGFloat x, CGFloat center, CGFloat w, CGFloat size,
                  NSFontWeight weight, NSColor *color, NSTextAlignment align, NSColor *unitColor) {
     if (!s.length) return;
@@ -156,8 +156,9 @@ static void text(NSString *s, CGFloat x, CGFloat center, CGFloat w, CGFloat size
     do {
         NSFont *font = [NSFont monospacedDigitSystemFontOfSize:size weight:weight];
         [line setAttributes:@{NSFontAttributeName:font,NSForegroundColorAttributeName:color} range:NSMakeRange(0,s.length)];
-        if (space.location!=NSNotFound) {
-            [line setAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:12], NSForegroundColorAttributeName:unitColor}
+        if (space.location != NSNotFound) {
+            NSFont *unit = [NSFont systemFontOfSize:MIN(10,size)];
+            [line setAttributes:@{NSFontAttributeName:unit,NSForegroundColorAttributeName:unitColor}
                           range:NSMakeRange(space.location,s.length-space.location)];
         }
         if (line.size.width<=w || size<=9) break;
@@ -177,48 +178,51 @@ static void invalidateTrend(void) {
     if (bar.frame.size.height>compact) [bar.contentView setNeedsDisplayInRect:trendRect()];
 }
 static void drawTrend(BOOL dark) {
-    if (!trendCount || detail==baseHeight) return;
+    if (!trendCount || detail==compact+panelHeight) return;
     CGFloat y=trendRect().origin.y;
     NSColor *muted=rgb(dark?0xB5BFC7:0x536169);
     NSColor *ink=trendActive?rgb(dark?0x62E4B7:0x00765B):muted;
     NSString *title=zh?@"速度趋势 · 24 秒":@"Speed trend · 24s";
-    NSString *range=[NSString stringWithFormat:@"%@%.1f–%.1f tok/s",trendEstimated?@"≈":@"",trendLow,trendHigh];
-    text(title,14,y+15,108,11,NSFontWeightMedium,muted,NSTextAlignmentLeft,nil);
-    text(range,122,y+15,144,11,NSFontWeightRegular,muted,NSTextAlignmentRight,nil);
-    CGFloat left=16, right=264, bottom=y+58;
+    NSString *prefix=trendEstimated?@"≈":@"";
+    NSString *range=trendLow==trendHigh ? [NSString stringWithFormat:@"%@%.1f tok/s",prefix,trendLow] :
+        [NSString stringWithFormat:@"%@%.1f–%.1f tok/s",prefix,trendLow,trendHigh];
+    text(title,14,y+12,108,10,NSFontWeightMedium,muted,NSTextAlignmentLeft,nil);
+    text(range,122,y+12,144,10,NSFontWeightRegular,muted,NSTextAlignmentRight,nil);
+    CGFloat left=16, right=264, bottom=y+45;
     [rgb(dark?0x40494F:0xD9DFE3) setFill];
     NSRectFill(NSMakeRect(left,bottom,right-left,1));
     NSBezierPath *path=[NSBezierPath bezierPath];
     CGFloat lastY=0;
     for (int i=0;i<trendCount;i++) {
         CGFloat x=left+(right-left)*trend[i].x;
-        lastY=y+28+trend[i].y*26;
+        lastY=y+24+trend[i].y*17;
         if (!i) [path moveToPoint:NSMakePoint(x,lastY)];
         else [path lineToPoint:NSMakePoint(x,lastY)];
     }
-    [path lineToPoint:NSMakePoint(right,lastY)];
+    CGFloat firstX=left+(right-left)*trend[0].x;
+    CGFloat tip=left+(right-left)*trend[trendCount-1].x;
     path.lineWidth=1.75;
     path.lineJoinStyle=NSLineJoinStyleRound;
     path.lineCapStyle=NSLineCapStyleRound;
     [ink setStroke]; [path stroke];
-    CGFloat firstX=left+(right-left)*trend[0].x;
-    [path lineToPoint:NSMakePoint(right,bottom)];
+    [path lineToPoint:NSMakePoint(tip,bottom)];
     [path lineToPoint:NSMakePoint(firstX,bottom)];
     [path closePath];
     [[ink colorWithAlphaComponent:.10] setFill]; [path fill];
     if (trendPulse>0) {
         CGFloat r=3+3*trendPulse;
         [[ink colorWithAlphaComponent:.3*(1-trendPulse)] setFill];
-        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(right-r,lastY-r,2*r,2*r)] fill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(tip-r,lastY-r,2*r,2*r)] fill];
     }
     [ink setFill];
-    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(right-2.5,lastY-2.5,5,5)] fill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(tip-2.5,lastY-2.5,5,5)] fill];
 }
 
-static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BOOL expanded, BOOL up) {
+#import "panel_darwin.h"
+
+static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL expanded, BOOL up) {
     NSColor *ink=rgb(dark?0xF5F8FA:0x161D21), *muted=rgb(dark?0xB5BFC7:0x536169);
-    NSColor *rule=rgb(dark?0x40494F:0xD9DFE3), *strip=rgb(dark?0x2E3439:0xEFF2F4);
-    NSColor *accent=rgb(dark?0x62E4B7:0x00765B);
+    NSColor *rule=rgb(dark?0x40494F:0xD9DFE3), *accent=rgb(dark?0x62E4B7:0x00765B);
     const NSFontWeight normal=NSFontWeightRegular, medium=NSFontWeightMedium, bold=NSFontWeightSemibold;
     const NSTextAlignment left=NSTextAlignmentLeft, right=NSTextAlignmentRight, center=NSTextAlignmentCenter;
     CGFloat header=up ? detail-compact : 0;
@@ -233,44 +237,21 @@ static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BO
     text(zh?@"缓存命中":@"Cache hit",156,centerY,60,11,medium,ink,center,nil);
     text(v[2],216,centerY,54,13,bold,[v[2] isEqual:@"—"]?muted:accent,right,nil);
     if (!expanded) return;
-    CGFloat first=up ? 0 : compact+detail-baseHeight;
     [rule setFill]; NSRectFill(NSMakeRect(10,up ? header-1 : compact,260,1));
-    NSArray *tokens = zh ? @[@"输入 Token", @"输出 Token", @"合计 Token"] :
-                            @[@"Input tokens", @"Output tokens", @"Total tokens"];
-    for (int group=0; group<2; group++) {
-        CGFloat y=first+group*sectionHeight;
-        int base=5+group*fieldsPerSection;
-        [rule setFill]; if (group) NSRectFill(NSMakeRect(10,y,260,1));
-        NSRectFill(NSMakeRect(140,y+29,1,42));
-        text(v[base],14,y+15,95,13,bold,ink,left,nil);
-        text(v[base+1],109,y+15,157,11,normal,muted,right,nil);
-        for (int col=0; col<2; col++) {
-            CGFloat x=col?153:14;
-            text(v[base+2+col*2],x,y+37,113,11,normal,muted,left,nil);
-            text(v[base+3+col*2],x,y+58,113,21,bold,ink,left,muted);
-        }
-        for (int row=0; row<detailRows; row++) {
-            CGFloat mid=y+82.5+row*17;
-            text(v[base+6+row*2],14,mid,158,11.5,normal,muted,left,nil);
-            text(v[base+7+row*2],172,mid,94,12,medium,ink,right,nil);
-        }
-        [strip setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(10,y+stripTop,260,36) xRadius:7 yRadius:7] fill];
-        for (int col=0; col<3; col++) {
-            CGFloat x=10+round(260*col/3.0), end=10+round(260*(col+1)/3.0);
-            if (col) { [rule setFill]; NSRectFill(NSMakeRect(x,y+stripTop+4,1,28)); }
-            text(tokens[col],x+2,y+stripTop+10,end-x-4,10,normal,muted,center,nil);
-            text(v[base+fieldsPerSection-3+col],x+2,y+stripTop+25,end-x-4,13,bold,ink,center,nil);
-        }
-    }
-    CGFloat footer=first+2*sectionHeight;
-    [rule setFill]; NSRectFill(NSMakeRect(10,footer,260,1));
-    text(v[3],14,footer+15,190,11,normal,warn?rgb(dark?0xFFC77C:0x915000):muted,left,nil);
-    text(v[4],206,footer+15,60,11,normal,muted,right,nil);
+    drawPanel(dark,up ? 0 : detail-panelHeight);
 }
 
-#import "panel_darwin.h"
-
+static CGFloat panelTop(void) {
+    return expandUp ? bar.frame.size.height-detail : detail-panelHeight;
+}
+static void updatePanelHover(NSPoint mouse) {
+    if (hover && progress == 1.) {
+        NSRect frame = bar.frame;
+        hoverPanel(floor(mouse.x - NSMinX(frame)), floor(NSMaxY(frame) - mouse.y - panelTop()));
+    } else {
+        hoverPanel(-1, -1);
+    }
+}
 @interface SpeedView : NSView {
     NSEvent *press;
     NSPoint pressPoint;
@@ -299,11 +280,23 @@ static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BO
 }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (void)openDetails { if (bar.visible) postPanel(panelOpen); }
+- (void)resetCursorRects {
+    for (int i=0;i<itemCount;i++) {
+        PanelItem a=items[i];
+        if (a.kind==panelHot)
+            [self addCursorRect:NSMakeRect(a.x,a.y+panelTop(),a.w,a.h) cursor:NSCursor.pointingHandCursor];
+    }
+}
+- (void)scrollWheel:(NSEvent *)event {
+    static double next;
+    if (event.timestamp<next || event.momentumPhase || !event.scrollingDeltaY) return;
+    next=event.timestamp+.20;
+    postPanel(event.scrollingDeltaY<0 ? panelNext : panelPrev);
+}
 - (void)mouseDown:(NSEvent *)event {
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(openDetails) object:nil];
     [press release];press=nil;
-    if (event.clickCount==2) {
+    NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
+    if (event.clickCount==2 && NSPointInRect(p,NSMakeRect(0,expandUp ? self.bounds.size.height-compact : 0,width,compact))) {
         dragging=NO;saved=(BarPosition){0};positionChanged=YES;
         chooseScreen();position();return;
     }
@@ -311,10 +304,11 @@ static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BO
     pressPoint=NSEvent.mouseLocation;
 }
 - (void)mouseUp:(NSEvent *)event {
-    (void)event;
     if (!press) return;
     [press release];press=nil;
-    [self performSelector:@selector(openDetails) withObject:nil afterDelay:NSEvent.doubleClickInterval];
+    NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
+    panelX=floor(p.x); panelY=floor(p.y-panelTop());
+    postPanel(panelClick);
 }
 - (void)mouseDragged:(NSEvent *)event {
     if (!press) return;
@@ -338,15 +332,15 @@ static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BO
     for (int i=0;i<3;i++) {
         IconStroke s=strokes[i];
         NSBezierPath *tick=[NSBezierPath bezierPath];
-        [tick moveToPoint:NSMakePoint(10+s.x,header+24.5)];
-        [tick lineToPoint:NSMakePoint(10+s.x+s.dx,header+24.5-s.dy)];
+        [tick moveToPoint:NSMakePoint(10+s.x,header+23.5)];
+        [tick lineToPoint:NSMakePoint(10+s.x+s.dx,header+23.5-s.dy)];
         tick.lineCapStyle=NSLineCapStyleRound;
         tick.lineWidth=3;
         [[tint colorWithAlphaComponent:s.alpha] setStroke]; [tick stroke];
     }
     if (NSContainsRect(iconRect(),dirty)) return;
     if (self.bounds.size.height<=compact) {
-        drawLabels(values,zh,dark,warning,NO,NO);
+        drawLabels(values,zh,dark,NO,NO);
         return;
     }
     [NSGraphicsContext saveGraphicsState];
@@ -355,10 +349,10 @@ static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BO
     NSRect full = NSMakeRect(0,expandUp ? self.bounds.size.height-detail : 0,width,detail);
     if (!labels) {
         NSArray *fields = values;
-        BOOL chinese = zh, warn = warning, up = expandUp;
+        BOOL chinese = zh, up = expandUp;
         labels = [[NSImage imageWithSize:full.size flipped:YES drawingHandler:^BOOL(NSRect rect) {
             (void)rect;
-            drawLabels(fields,chinese,dark,warn,YES,up);
+            drawLabels(fields,chinese,dark,YES,up);
             return YES;
         }] retain];
     }
@@ -383,7 +377,6 @@ static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BO
 void setupBar(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
-        previewPanel=[NSProcessInfo.processInfo.arguments containsObject:@"--self-test"];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
         zh = [[NSLocale.preferredLanguages firstObject] hasPrefix:@"zh"];
@@ -451,7 +444,9 @@ void showValues(char **fields, int count, int warn, const char *description) {
         for (int i=0; i<count; i++) [next addObject:[NSString stringWithUTF8String:fields[i]]];
         [values release]; values=[next copy];
         [labels release]; labels=nil;
-        [bar.contentView setAccessibilityLabel:[NSString stringWithUTF8String:description]];
+        [meterDescription release];
+        meterDescription=[[NSString alloc] initWithUTF8String:description];
+        [bar.contentView setAccessibilityLabel:meterDescription];
         [bar.contentView setNeedsDisplay:YES];
     }
 }
@@ -587,17 +582,16 @@ int tickBar(int direct, int moving, int pulse) {
         if (dragging && !(NSEvent.pressedMouseButtons & 1)) finishDrag(NSEvent.mouseLocation);
         if (dragging && [app.bundleIdentifier isEqual:bundle]) return 3;
         BOOL host=[app.bundleIdentifier isEqual:bundle];
-        if (host) hostPID=app.processIdentifier;
-        BOOL own=inspector.visible && app.processIdentifier==NSProcessInfo.processInfo.processIdentifier;
-        if ((!host && !own)||!hostVisible(hostPID,animating,lastTick)) {
-            [NSObject cancelPreviousPerformRequestsWithTarget:bar.contentView selector:@selector(openDetails) object:nil];
+        if (!host || !hostVisible(app.processIdentifier,animating,lastTick)) {
             panelAction=0;
             if (bar.visible) [bar orderOut:nil];
             dragging=hover=NO; progress=0; hostID=0;
             if (direct && [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle].count==0) return -1;
             return 0;
         }
-        hover=!inspector.visible&&workArea.size.height>=baseHeight+16&&bar.visible&&NSPointInRect(NSEvent.mouseLocation,bar.frame);
+        NSPoint mouse = NSEvent.mouseLocation;
+        hover=workArea.size.height>=compact+panelMaxHeight+16 && bar.visible && NSPointInRect(mouse,bar.frame);
+        updatePanelHover(mouse);
         return hover?2:1;
     }
 }

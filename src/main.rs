@@ -124,18 +124,27 @@ fn main() {
             }
             3 => motion.pause(now),
             1 | 2 => {
+                let fraction = motion.update(now, state == 2, reduced);
+                if fraction == 0. && state == 1 {
+                    panel.close();
+                }
                 panel.events(&mut sampler);
-                if let Some(s) = sampler.update(now, panel.open) {
+                let mut changed = false;
+                if let Some(s) = sampler.update(now, panel.needs_details()) {
                     let v = View::new(&s, zh);
                     if view.as_ref() != Some(&v) {
                         platform::display(&v, zh);
                         view = Some(v);
+                        changed = true;
                     }
                 }
-                panel.refresh(&sampler, zh);
+                if (state == 2 || fraction > 0.)
+                    && let Some(v) = &view
+                {
+                    panel.refresh(&sampler, v, zh, changed);
+                }
                 let active = view.as_ref().is_some_and(|v| v.live) && !reduced;
                 platform::icon(&icon(now.duration_since(start).as_millis() as u64, active));
-                let fraction = motion.update(now, state == 2, reduced);
                 if fraction > 0. {
                     platform::trend(&sampler.trend.frame(now, reduced));
                 }

@@ -6,6 +6,12 @@ use speedbar::{
     view::View,
 };
 use std::time::{Duration, Instant};
+#[derive(Default)]
+pub struct Preview {
+    pub selected: Option<usize>,
+    pub range_open: bool,
+    pub help: Option<usize>,
+}
 pub fn render() {
     platform::setup();
     let mut s = Snapshot {
@@ -38,7 +44,7 @@ pub fn render() {
             first: 18120,
             timed: Rate {
                 output: 24150,
-                ms: 835600,
+                ms: 1_740_570,
                 samples: 12,
             },
             requests: Rate {
@@ -57,12 +63,26 @@ pub fn render() {
     let (mut zh, mut expanded, mut dark, mut up, mut reduced, mut ms) =
         (true, 1., false, false, false, 0);
     use crate::panel::{Panel, Tab};
-    let mut tab = None;
+    let mut tab = Tab::Overview;
+    let mut preview = Preview::default();
+    let mut elapsed = None;
+    let mut long_model = false;
     for arg in std::env::args().skip(2) {
         match arg.as_str() {
-            "overview" => tab = Some(Tab::Overview),
-            "requests" => tab = Some(Tab::Requests),
-            "tasks" => tab = Some(Tab::Tasks),
+            "overview" => tab = Tab::Overview,
+            "history" => tab = Tab::History,
+            "ranges" => {
+                tab = Tab::History;
+                preview.range_open = true;
+            }
+            "long-model" => long_model = true,
+            "request" => {
+                tab = Tab::Requests;
+                preview.selected = Some(42);
+            }
+            "unselected" => s = Snapshot::unselected(),
+            "requests" => tab = Tab::Requests,
+            "tasks" => tab = Tab::Tasks,
             "up" => up = true,
             "dark" => dark = true,
             "reduced" => reduced = true,
@@ -71,6 +91,16 @@ pub fn render() {
                 s.cache_input = 1200000;
             }
             "error" => s = Snapshot::unavailable(),
+            "units" => {
+                s.previous.tps = Some(999.9);
+                s.previous.decode = Some(999.9);
+                s.previous.duration = Some(759_510);
+                s.previous.input = Some(999_990_000);
+                s.previous.output = Some(1);
+                s.history.timed.ms = 1_740_570;
+                s.history.decodes.output = 199_980;
+                s.input = 999_990_000;
+            }
             "wide" => {
                 s.live = 999.9;
                 s.estimated = true;
@@ -104,6 +134,8 @@ pub fn render() {
                             d.update(start, open, false);
                             expanded = d.update(start + Duration::from_millis(n), open, false);
                         }
+                        "help" => preview.help = (n as usize).checked_sub(1),
+                        "trend-ms" => elapsed = Some(n),
                         "frame" => ms = n * 80,
                         "icon-ms" => ms = n,
                         _ => (),
@@ -112,7 +144,8 @@ pub fn render() {
             }
         }
     }
-    if let Some(tab) = tab {
+    let mut data = None;
+    if tab != Tab::Overview {
         use speedbar::requests::{Details, Request};
         let mut d = Details::default();
         s.input = 0;
@@ -141,7 +174,13 @@ pub fn render() {
                     number: i + 1,
                     task,
                     turn: Some(1 + i / 4),
-                    model: if task == 0 { "gpt-5.5" } else { "gpt-5.4-mini" }.into(),
+                    model: if long_model && i == 41 {
+                        "W".repeat(64).into()
+                    } else if task == 0 {
+                        "codex-proxy/gpt-5.5".into()
+                    } else {
+                        "codex-proxy/gpt-5.4-mini".into()
+                    },
                     end: 1735697700000 + i as i64 * 12000,
                     ms: Some(output * 1000 / v),
                     decode: Some(v as f64 * 1.28),
@@ -153,12 +192,12 @@ pub fn render() {
             }
         }
         s.cache_input = s.input;
-        Panel::fixture(tab, d, s, zh, dark);
-        return;
+        data = Some(d);
     }
     let mut trend = crate::trend::Trend::default();
     let start = Instant::now();
-    let now = start + Duration::from_millis(23500 + ms);
+    let elapsed = elapsed.unwrap_or(23500 + ms);
+    let now = start + Duration::from_millis(elapsed);
     if s.live > 0. {
         let samples = [
             31., 32., 34., 33., 39., 42., 40., 46., 49., 47., 46., 44., 43., 45., 46., 44., 44.,
@@ -167,10 +206,10 @@ pub fn render() {
         ];
         let updates = [51.2, 48.1, 47.5, 49.3, 50.7, 53.3, 54.0, 52.3];
         let scale = s.live / 52.3;
-        let count = (ms / 500).min(updates.len() as u64) as usize;
         for (i, speed) in samples
             .into_iter()
-            .chain(updates.into_iter().take(count))
+            .chain(updates)
+            .take((elapsed / 500 + 1) as usize)
             .enumerate()
         {
             s.live = speed * scale;
@@ -184,6 +223,7 @@ pub fn render() {
         v.fields[6] = if zh { "10:24:36 完成" } else { "10:24:36" }.into();
     }
     platform::display(&v, zh);
+    Panel::fixture(tab, data, &s, &v, zh, preview);
     platform::icon(&icon(ms, v.live && !reduced));
     platform::fixture(zh, expanded, dark, up);
 }
