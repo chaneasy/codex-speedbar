@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(target_os = "macos")]
 mod fixture;
+mod panel;
 mod platform;
 mod protocol;
 mod sampler;
@@ -85,6 +86,7 @@ fn main() {
     platform::wake();
     let zh = platform::chinese();
     let mut sampler = sampler::Sampler::new(home);
+    let mut panel = panel::Panel::default();
     let mut view: Option<View> = None;
     let mut motion = Motion::default();
     let mut next_check = Instant::now();
@@ -114,6 +116,7 @@ fn main() {
         }
         match state {
             0 => {
+                panel.close();
                 sampler.hide();
                 motion = Motion::default();
                 view = None;
@@ -121,13 +124,15 @@ fn main() {
             }
             3 => motion.pause(now),
             1 | 2 => {
-                if let Some(s) = sampler.update(now) {
+                panel.events(&mut sampler);
+                if let Some(s) = sampler.update(now, panel.open) {
                     let v = View::new(&s, zh);
                     if view.as_ref() != Some(&v) {
                         platform::display(&v, zh);
                         view = Some(v);
                     }
                 }
+                panel.refresh(&sampler, zh);
                 let active = view.as_ref().is_some_and(|v| v.live) && !reduced;
                 platform::icon(&icon(now.duration_since(start).as_millis() as u64, active));
                 let fraction = motion.update(now, state == 2, reduced);

@@ -112,6 +112,7 @@ pub struct Reader {
     handles: HashMap<PathBuf, File>,
     home: PathBuf,
     totals: Totals,
+    pub(crate) revision: u64,
     buffer: Vec<u8>,
     tail: Vec<u8>,
 }
@@ -120,7 +121,11 @@ enum Progress {
     Replaced,
 }
 impl Reader {
+    pub(crate) fn details(&self) -> std::sync::Arc<crate::requests::Details> {
+        self.totals.details.clone()
+    }
     fn reset(&mut self, id: &str) {
+        self.revision = self.revision.wrapping_add(1);
         self.selected.clear();
         self.selected.push_str(id);
         self.totals = Totals::default();

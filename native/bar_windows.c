@@ -136,8 +136,11 @@ static void finishDrag(void) {
     frame = r;
     moved = 1;
 }
+static HWND inspector;
 static int foreground(void) {
     HWND h = GetForegroundWindow();
+    if (inspector && h == inspector)
+        h = owner;
     if (!h || !IsWindowEnabled(h) || IsIconic(h))
         return 0;
     if (h != owner) {
@@ -468,6 +471,7 @@ finish:
         DeleteDC(mem);
     EndPaint(hwnd, &ps);
 }
+#include "panel_windows.h"
 static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_PAINT:
@@ -477,8 +481,24 @@ static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         return 1;
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
-    case WM_NCHITTEST:
-        return HTCAPTION;
+    case WM_LBUTTONDOWN: {
+        KillTimer(hwnd, 1);
+        POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        ClientToScreen(hwnd, &p);
+        if (DragDetect(hwnd, p)) {
+            ReleaseCapture();
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(p.x, p.y));
+        } else if (GetForegroundWindow() == owner || (inspector && GetForegroundWindow() == inspector))
+            SetTimer(hwnd, 1, GetDoubleClickTime(), NULL);
+        return 0;
+    }
+    case WM_TIMER:
+        if (w == 1) {
+            KillTimer(hwnd, 1);
+            postPanel(panelOpen);
+            return 0;
+        }
+        break;
     case WM_ENTERSIZEMOVE:
         drag = 1;
         return 0;
@@ -488,7 +508,8 @@ static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             finishDrag();
         }
         return 0;
-    case WM_NCLBUTTONDBLCLK:
+    case WM_LBUTTONDBLCLK:
+        KillTimer(hwnd,1);
         saved = (BarPosition){0};
         pinned = NULL;
         moved = 1;
@@ -570,6 +591,8 @@ int tickBar(int direct, int moving, int pulse) {
         DispatchMessageW(&msg);
     }
     if (!foreground()) {
+        KillTimer(bar, 1);
+        panelAction = 0;
         if (focused)
             ShowWindow(bar, SW_HIDE);
         focused = drag = 0;
@@ -585,10 +608,15 @@ int tickBar(int direct, int moving, int pulse) {
                      L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &n);
         if (dark != !light) {
             dark = !light;
+            if (inspector)
+                InvalidateRect(inspector, NULL, FALSE);
             InvalidateRect(bar, NULL, FALSE);
         }
     }
     POINT mouse;
     GetCursorPos(&mouse);
-    return focused && area.bottom - area.top >= px(baseHeight + 12) && PtInRect(&frame, mouse) ? 2 : 1;
+    return !inspector && focused && area.bottom - area.top >= px(baseHeight + 12) &&
+                   PtInRect(&frame, mouse)
+               ? 2
+               : 1;
 }

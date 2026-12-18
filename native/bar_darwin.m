@@ -269,7 +269,12 @@ static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BO
     text(v[4],206,footer+15,60,11,normal,muted,right,nil);
 }
 
-@interface SpeedView : NSView
+#import "panel_darwin.h"
+
+@interface SpeedView : NSView {
+    NSEvent *press;
+    NSPoint pressPoint;
+}
 @end
 @implementation SpeedView
 - (void)updateTrackingAreas {
@@ -294,19 +299,31 @@ static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BO
 }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)openDetails { if (bar.visible) postPanel(panelOpen); }
 - (void)mouseDown:(NSEvent *)event {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(openDetails) object:nil];
+    [press release];press=nil;
     if (event.clickCount==2) {
-        dragging=NO;
-        saved=(BarPosition){0};
-        positionChanged=YES;
-        chooseScreen();
-        position();
-        return;
+        dragging=NO;saved=(BarPosition){0};positionChanged=YES;
+        chooseScreen();position();return;
     }
-    // WindowServer moves the whole panel, including across screen boundaries.
-    dragOrigin=bar.frame.origin;
-    dragging=YES;
-    [bar performWindowDragWithEvent:event];
+    press=[event retain];
+    pressPoint=NSEvent.mouseLocation;
+}
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    if (!press) return;
+    [press release];press=nil;
+    [self performSelector:@selector(openDetails) withObject:nil afterDelay:NSEvent.doubleClickInterval];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (!press) return;
+    (void)event;
+    NSPoint p=pressPoint,q=NSEvent.mouseLocation;
+    if (hypot(p.x-q.x,p.y-q.y)<3) return;
+    NSEvent *down=[press autorelease];press=nil;
+    dragOrigin=bar.frame.origin;dragging=YES;
+    [bar performWindowDragWithEvent:down];
 }
 - (void)drawRect:(NSRect)dirty {
     BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:
@@ -366,6 +383,7 @@ static void drawLabels(NSArray<NSString *> *v, BOOL zh, BOOL dark, BOOL warn, BO
 void setupBar(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        previewPanel=[NSProcessInfo.processInfo.arguments containsObject:@"--self-test"];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
         zh = [[NSLocale.preferredLanguages firstObject] hasPrefix:@"zh"];
@@ -568,13 +586,18 @@ int tickBar(int direct, int moving, int pulse) {
         // applying any layout or allowing an in-flight scan to reposition it.
         if (dragging && !(NSEvent.pressedMouseButtons & 1)) finishDrag(NSEvent.mouseLocation);
         if (dragging && [app.bundleIdentifier isEqual:bundle]) return 3;
-        if (![app.bundleIdentifier isEqual:bundle]||!hostVisible(app.processIdentifier,animating,lastTick)) {
+        BOOL host=[app.bundleIdentifier isEqual:bundle];
+        if (host) hostPID=app.processIdentifier;
+        BOOL own=inspector.visible && app.processIdentifier==NSProcessInfo.processInfo.processIdentifier;
+        if ((!host && !own)||!hostVisible(hostPID,animating,lastTick)) {
+            [NSObject cancelPreviousPerformRequestsWithTarget:bar.contentView selector:@selector(openDetails) object:nil];
+            panelAction=0;
             if (bar.visible) [bar orderOut:nil];
             dragging=hover=NO; progress=0; hostID=0;
             if (direct && [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle].count==0) return -1;
             return 0;
         }
-        hover=workArea.size.height>=baseHeight+16&&bar.visible&&NSPointInRect(NSEvent.mouseLocation,bar.frame);
+        hover=!inspector.visible&&workArea.size.height>=baseHeight+16&&bar.visible&&NSPointInRect(NSEvent.mouseLocation,bar.frame);
         return hover?2:1;
     }
 }

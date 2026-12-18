@@ -242,3 +242,99 @@ fn reduced_motion_and_reversal_are_continuous() {
         assert_eq!(icon(ms, false), icon(0, false));
     }
 }
+
+#[test]
+fn requests_keep_timings_without_raw_ids_and_separate_tasks() {
+    let main = header(A)
+        + &start()
+        + &line(150, "turn_context", json!({"model":"test-v2"}))
+        + &line(
+            2000,
+            "event_msg",
+            json!({"type":"item_completed","item":{"type":"AgentMessage"},"started_at_ms":EPOCH+500,"completed_at_ms":EPOCH+2000}),
+        )
+        + &usage("private_response", 100)
+        + &usage("private_response", 100)
+        + &line(
+            2300,
+            "event_msg",
+            json!({"type":"task_complete","turn_id":"test","duration_ms":2200}),
+        );
+    let f = Fixture::new(main.as_bytes());
+    let mut m = Monitor::new(f.home());
+    m.poll(EPOCH + 3000);
+    let first = m.details();
+    assert_eq!(first.rows.len(), 1);
+    let root = &first.rows[0];
+    assert_eq!(
+        (root.task, root.turn, &*root.model),
+        (0, Some(1), "test-v2")
+    );
+    assert_eq!(
+        (root.ms, root.speed(), root.hit()),
+        (Some(2000), Some(50.), Some(90.))
+    );
+    assert_eq!(root.decode, Some(100. / 1.5));
+    assert!(!format!("{first:?}").contains("private_response"));
+    m.poll(EPOCH + 4000);
+    assert!(std::sync::Arc::ptr_eq(&first, &m.details()));
+    f.child((header(CHILD) + &start() + &usage("other", 75)).as_bytes());
+    let s = m.poll(EPOCH + 4200);
+    let second = m.details();
+    assert_eq!(first.rows.len(), 1);
+    assert_eq!(second.rows[1].task, 1);
+    assert_eq!(second.rows[1].speed(), Some(37.5));
+    assert_eq!((s.output, s.previous.output), (175, Some(100)));
+    assert_eq!(second.tasks[1].output, 75);
+    f.threads
+        .execute("DELETE FROM thread_spawn_edges", [])
+        .unwrap();
+    m.poll(EPOCH + 5000);
+    assert_eq!(m.details().rows.len(), 1);
+}
+
+#[test]
+fn history_caps_by_time_even_when_children_arrive_late() {
+    let mut rows = header(A) + &start();
+    for i in 1..=110 {
+        rows += &line(
+            i * 1000,
+            "token_usage_record",
+            json!({"response_id":format!("r{i}"),"usage":{"input_tokens":5,"output_tokens":i,"reasoning_output_tokens":1}}),
+        );
+    }
+    let f = Fixture::new(rows.as_bytes());
+    f.child((header(CHILD) + &usage("old", 50)).as_bytes());
+    let mut m = Monitor::new(f.home());
+    let s = m.poll(EPOCH + 111000);
+    let d = m.details();
+    assert_eq!(s.samples, 111);
+    assert_eq!(d.rows.len(), 100);
+    assert_eq!((d.rows[0].output, d.rows[99].output), (11, 110));
+    assert_eq!(d.rows[99].reasoning, Some(1));
+    assert_eq!(d.tasks[0].samples, 110);
+    assert_eq!(d.tasks[1].samples, 1);
+    assert!(d.tasks[0].partial);
+    assert_eq!(d.rows[0].hit(), None);
+}
+
+#[test]
+fn incomplete_usage_keeps_unknown_timing_and_rejects_unsafe_model_labels() {
+    let rows = header(A)
+        + &line(
+            600,
+            "token_usage_record",
+            json!({"model":"=private()","usage":{"input_tokens":20,"output_tokens":7,"cached_input_tokens":30,"reasoning_output_tokens":8}}),
+        );
+    let f = Fixture::new(rows.as_bytes());
+    let mut m = Monitor::new(f.home());
+    m.poll(EPOCH + 700);
+    let d = m.details();
+    let r = &d.rows[0];
+    assert_eq!(
+        (r.ms, r.turn, r.speed(), r.cached, r.reasoning),
+        (None, None, None, None, None)
+    );
+    assert!(r.model.is_empty());
+    assert_eq!(r.tokens(), 27);
+}

@@ -1,7 +1,8 @@
 //! One blocking worker. Reads never queue behind animation frames. Invalidating
 //! a generation on hide prevents a late result from resurfacing after a switch.
 use crate::{platform, trend::Trend};
-use speedbar::{Monitor, Snapshot};
+use speedbar::{Monitor, Snapshot, requests::Details};
+use std::sync::Arc;
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, SyncSender},
@@ -10,11 +11,13 @@ use std::{
 };
 struct Sample {
     epoch: u64,
+    revision: u64,
     value: Snapshot,
+    details: Option<Arc<Details>>,
     path: Option<PathBuf>,
 }
 struct Worker {
-    request: SyncSender<u64>,
+    request: SyncSender<(u64, bool)>,
     results: Receiver<Sample>,
 }
 impl Worker {
@@ -23,14 +26,24 @@ impl Worker {
         let (tx, results) = mpsc::channel();
         thread::spawn(move || {
             let mut monitor = Monitor::new(&home);
-            while let Ok(epoch) = jobs.recv() {
+            while let Ok((epoch, inspect)) = jobs.recv() {
                 let value = monitor.poll(chrono::Utc::now().timestamp_millis());
                 let path = if value.no_selection || value.unavailable || value.catching_up {
                     None
                 } else {
                     monitor.active_path().map(Into::into)
                 };
-                if tx.send(Sample { epoch, value, path }).is_err() {
+                let details = (inspect && path.is_some()).then(|| monitor.details());
+                if tx
+                    .send(Sample {
+                        epoch,
+                        revision: monitor.revision(),
+                        value,
+                        path,
+                        details,
+                    })
+                    .is_err()
+                {
                     return;
                 }
                 platform::wake();
@@ -48,7 +61,9 @@ pub struct Sampler {
     last: Option<Instant>,
     dirty: bool,
     path: Option<PathBuf>,
-    snapshot: Option<Snapshot>,
+    pub snapshot: Option<Snapshot>,
+    pub details: Option<Arc<Details>>,
+    pub revision: u64,
     pub trend: Trend,
 }
 impl Sampler {
@@ -63,8 +78,13 @@ impl Sampler {
             dirty: false,
             path: None,
             snapshot: None,
+            details: None,
+            revision: 0,
             trend: Trend::default(),
         }
+    }
+    pub fn request_details(&mut self) {
+        self.last = None;
     }
     pub fn hide(&mut self) {
         if self.visible {
@@ -72,6 +92,7 @@ impl Sampler {
             self.epoch += 1;
             self.last = None;
             self.snapshot = None;
+            self.details = None;
             self.trend = Trend::default();
             self.dirty = false;
             if self.path.take().is_some() {
@@ -79,7 +100,7 @@ impl Sampler {
             }
         }
     }
-    pub fn update(&mut self, now: Instant) -> Option<Snapshot> {
+    pub fn update(&mut self, now: Instant, inspect: bool) -> Option<Snapshot> {
         let mut update = None;
         if !self.visible {
             self.visible = true;
@@ -93,6 +114,8 @@ impl Sampler {
             if result.epoch == self.epoch {
                 self.trend
                     .observe(&result.value, now, self.path != result.path);
+                self.details = if inspect { result.details } else { None };
+                self.revision = result.revision;
                 if self.path != result.path {
                     platform::watch(result.path.as_deref());
                     self.path = result.path;
@@ -110,7 +133,7 @@ impl Sampler {
         // Coalesce bursts. The slower scan also checks WAL changes and child logs.
         let delay = Duration::from_millis(if self.dirty { 80 } else { 500 });
         if !self.busy && self.last.is_none_or(|t| now.duration_since(t) >= delay) {
-            if w.request.try_send(self.epoch).is_ok() {
+            if w.request.try_send((self.epoch, inspect)).is_ok() {
                 self.busy = true;
                 self.last = Some(now);
                 self.dirty = false;

@@ -2,11 +2,45 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Install](#install-from-github) · [Metrics](#what-the-numbers-mean) · [Troubleshooting](#troubleshooting) · [Update or uninstall](#update-or-uninstall)
+[Quick install](#quick-install) · [Step by step](#install-from-github) · [Metrics](#what-the-numbers-mean) · [Troubleshooting](#troubleshooting) · [Update or uninstall](#update-or-uninstall)
 
 Codex Speedbar follows the selected local chat in Codex Desktop. Switch chats to see that conversation’s speed, cache hit rate and token totals. Hover to compare the last completed turn with the whole session.
 
-**Version `0.3.0`** — While visible, the meter responds to log changes, coalesces bursts and rechecks the active thread and its children roughly every 500 ms. During estimation and live sampling, the three strokes rise and brighten in sequence. With reduced motion enabled, the three bars stay still and hover transitions are instant. The header tracks the current turn’s request average. Values with ≈ include an estimate. Once the turn ends, Avg matches Request avg. under Last turn. If unavailable, the meter falls back to the full turn average, then the latest request.
+## Quick install
+
+Choose one method below. All install options follow the default branch (`main`) on GitHub. You’ll need Codex Desktop, a Codex CLI with the `plugin` command, and Git access to GitHub.
+
+**Ask Codex to install it** by pasting this prompt into a local Codex chat.
+
+```text
+Install Codex Speedbar from the default branch (main) of chaneasy/codex-speedbar on GitHub. Detect my operating system and CPU architecture, install only the matching plugin, and verify that it is enabled and follows main.
+```
+
+**Or run one command** for your platform.
+
+**macOS** (Apple silicon or Intel) · Terminal
+
+```sh
+codex plugin marketplace add chaneasy/codex-speedbar && codex plugin add codex-speedbar@speedbar
+```
+
+**Windows x64** · Command Prompt (CMD)
+
+```bat
+codex plugin marketplace add chaneasy/codex-speedbar && codex plugin add codex-speedbar-windows@speedbar
+```
+
+**Windows ARM64** · Command Prompt (CMD)
+
+```bat
+codex plugin marketplace add chaneasy/codex-speedbar && codex plugin add codex-speedbar-windows-arm64@speedbar
+```
+
+Open a new local chat in Codex Desktop and send a message to see the meter.
+
+## Meter preview
+
+**Version `0.4.0`** — While visible, the meter responds to log changes, coalesces bursts and rechecks the active thread and its children roughly every 500 ms. During estimation and live sampling, the three strokes rise and brighten in sequence. With reduced motion enabled, the three bars stay still and hover transitions are instant. The header tracks the current turn’s request average. Values with ≈ include an estimate. Once the turn ends, Avg matches Request avg. under Last turn. If unavailable, the meter falls back to the full turn average, then the latest request.
 
 <p align="center">
   <img src="docs/images/speedbar-en.png" width="280" alt="Expanded Speedbar showing a live estimate of 52.3 tokens per second and a 94.2% cache hit rate">
@@ -16,7 +50,7 @@ Codex Speedbar follows the selected local chat in Codex Desktop. Switch chats to
 
 ## Install from GitHub
 
-You need Codex Desktop, a Codex CLI with the `plugin` command, and Git access to GitHub. Speedbar includes native executables. You can skip npm, language runtimes, ZIP downloads and local builds.
+Skip these steps if you already used [Quick install](#quick-install). The repository includes native executables, so no separate download or build is needed.
 
 **1. Add the plugin marketplace** in Terminal or PowerShell.
 
@@ -40,12 +74,25 @@ codex plugin marketplace add chaneasy/codex-speedbar
 
 | Action | Result |
 | --- | --- |
+| Click | Open the [details panel](#details-and-requests) after the system double-click interval. Press Esc or use the close button to dismiss it. |
 | Hover | The meter opens upward in the lower half of the screen and downward in the upper half. It folds back when the pointer leaves. Compare timing, cache hit rate and token counts for the last completed turn and the entire session. |
 | Open or save a file | The meter stays at the main window’s level and hides while a file dialog is detected. It returns when the dialog closes. |
 | Move Codex | By default, the meter stays in the upper-right corner of the display containing the largest part of the Codex window. |
 | Drag the meter | Drag the compact or expanded meter across displays. Release to save its position across restarts. If that display disconnects, the meter temporarily uses the default corner. |
 | Double-click the meter | Clear the saved position and return to the upper-right corner of the display containing Codex. |
 | Switch apps or minimize Codex | Hide the meter and pause sampling. On return, it catches up from available local records. |
+
+### Details and requests
+
+Click the meter to open a native window. Switching apps or minimizing Codex closes it.
+
+- **Overview** plots settled main-thread request speeds. Cycle through 10 minutes, 30 minutes or all retained samples ending at the latest settlement. Select a point or a recent row to inspect it. Other time equals turn duration minus timed requests and may include waits, tools and missing timings.
+- **Requests** combines the latest 100 settled requests across the main chat and its subagents, ten per page. Click a column heading to sort by time, speed, duration or total tokens. Click again to reverse. Cycle through models or group by task and turn. With at least five timed speeds in the filtered set, amber marks speeds below half its median. Select any row for exact counts. Missing values show as —.
+- **Agents** shows cumulative usage by source. Select a source to see its retained requests. Request and task numbers are local to the current scan. Page with the wheel, arrow keys or footer buttons.
+
+![Requests with a selected row in dark mode, sample data on macOS](docs/images/requests-en.png)
+
+Choose **CSV** or **JSON** to save the filtered request list across pages. Other tabs export all retained requests. Times are Unix milliseconds and task 0 is the main chat. Files include model, timing and usage data. Message text, tool contents, file paths and original thread IDs are excluded.
 
 ### What the numbers mean
 
@@ -74,7 +121,7 @@ Local usage records give request totals without individual token arrival times. 
 
 ## Privacy and verification
 
-Speedbar opens `.codex-global-state.sqlite` and `state_5.sqlite` read-only to resolve the current account’s local route and related log paths. It reads uncompressed `rollout-*.jsonl` files under `sessions` and `archived_sessions` in `CODEX_HOME` (default `~/.codex`). Raw records can contain private text. They pass through memory while the reader extracts timing, counts, event types, models and identifiers for deduplication. It skips message text, tool arguments and tool results. The meter writes no usage history and makes no external network requests.
+Speedbar opens `.codex-global-state.sqlite` and `state_5.sqlite` read-only to resolve the current account’s local route and related log paths. It reads uncompressed `rollout-*.jsonl` files under `sessions` and `archived_sessions` in `CODEX_HOME` (default `~/.codex`). Raw records can contain private text. They pass through memory while the reader extracts timing, counts, event types, models and identifiers for deduplication. It skips message text, tool arguments and tool results. The meter saves usage data only when you explicitly export it. It makes no external network requests.
 
 The plugin uses foreground app and window information to decide when to show the meter and which display to use by default. After a drag, it saves only a display identifier and position offsets in `Codex Speedbar/position.json` under the user configuration directory. Double-clicking the meter deletes this file. It does not capture screen pixels or modify Codex. Codex starts the local process through MCP. The process exposes no model tools or resources.
 
@@ -82,11 +129,13 @@ The [checksum list](SHA256SUMS.txt) covers the [native executables](plugins/). I
 
 ## Update or uninstall
 
-To refresh the marketplace, run the following command and repeat the install command for your platform.
+Codex checks for Git marketplace updates in the background at startup. Since Speedbar follows `main`, you may receive changes before the next tagged release. To check for updates manually, run this command, then open a new local chat.
 
 ```sh
 codex plugin marketplace upgrade speedbar
 ```
+
+If you previously installed from a version tag, remove the plugin and marketplace using the commands below, then run [Quick install](#quick-install) once to switch to `main`.
 
 To uninstall, run **one** matching command and then remove the marketplace if you no longer use it.
 

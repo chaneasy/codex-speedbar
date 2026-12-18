@@ -13,14 +13,14 @@ pub struct View {
 fn local(zh: bool, en: &'static str, cn: &'static str) -> &'static str {
     if zh { cn } else { en }
 }
-fn time(ms: i64) -> String {
+pub fn time(ms: i64) -> String {
     let Some(t) = DateTime::from_timestamp_millis(ms) else {
         return String::new();
     };
     let t = t.with_timezone(&Local);
     format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second())
 }
-fn compact(mut n: f64, estimate: bool, unit: bool) -> Text {
+pub fn compact(mut n: f64, estimate: bool, unit: bool) -> Text {
     let prefix = if estimate { "≈" } else { "" };
     let suffix = if unit { " tok/s" } else { "" };
     if n < 0.05 {
@@ -40,7 +40,7 @@ fn compact(mut n: f64, estimate: bool, unit: bool) -> Text {
     }
     EMPTY.into()
 }
-fn count(n: Option<i64>) -> Text {
+pub fn count(n: Option<i64>) -> Text {
     let Some(n) = n else { return EMPTY.into() };
     if n < 1000 {
         return n.to_string().into();
@@ -55,13 +55,13 @@ fn count(n: Option<i64>) -> Text {
     }
     .into()
 }
-fn hit(input: Option<i64>, cached: Option<i64>) -> Text {
+pub fn hit(input: Option<i64>, cached: Option<i64>) -> Text {
     match (input, cached) {
         (Some(i), Some(c)) if i > 0 => format!("{:.1}%", 100. * c as f64 / i as f64).into(),
         _ => EMPTY.into(),
     }
 }
-fn seconds(ms: Option<i64>) -> Text {
+pub fn seconds(ms: Option<i64>) -> Text {
     match ms {
         None => EMPTY.into(),
         Some(1..=4) => "<0.01 s".into(),

@@ -3,6 +3,7 @@ mod event;
 mod metrics;
 pub mod motion;
 mod reader;
+pub mod requests;
 mod selection;
 pub mod view;
 pub use metrics::{Completed, History, Rate, Snapshot, replay};

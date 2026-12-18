@@ -1,4 +1,4 @@
-# Speedbar 0.3.0 架构与构建
+# Speedbar 0.4.0 架构与构建
 
 发布程序由 Rust 核心和系统原生窗口组成。macOS 使用 Objective-C / AppKit，Windows 使用 C / Win32 与 GDI。程序沿用插件入口、MCP 协议、会话选择规则和位置文件格式。开发、打包和性能复测都不需要 Go。
 
@@ -11,9 +11,13 @@
 | 会话索引 | [selection.rs](../src/selection.rs) | 仅在采样线程中持有两个只读 SQLite 连接。数据库身份变化时重新打开。通过同一连接的 `PRAGMA data_version` 检查其他连接的提交。 |
 | 增量读取 | [reader.rs](../src/reader.rs) | 限定日志根目录，核对会话头，按文件身份和偏移量增量读取。每轮预算 32 MiB，每行上限 8 MiB。复用 64 KiB 读取缓冲区，最多保留 16 个已验证的日志句柄。 |
 | 指标 | [event.rs](../src/event.rs) · [metrics.rs](../src/metrics.rs) | 按行解析，去重并区分请求、问答与子会话。预估值只参与实时显示，完成的问答才写入会话时长统计。 |
+| 请求历史 | [requests.rs](../src/requests.rs) | 在统一去重之后，按结算时间保留最近 100 条请求。另为每个来源维护使用量合计。请求不带消息、原始标识或路径。 |
+| 详情面板 | [panel.rs](../src/panel.rs) · [layout.rs](../src/panel/layout.rs) · [panel.h](../native/panel.h) | Rust 统一生成绘制指令和点击区域，原生窗口负责事件、缩放、绘制和本地保存对话框。关闭后释放窗口和绘制缓冲。 |
 | 速度趋势 | [trend.rs](../src/trend.rs) · [trend.h](../native/trend.h) | 在主线程接收每次有效采样，按单调时钟合并半秒内的更新，最多保留最近 24 秒的 48 个点。展开时复用图标的帧时钟，独立传递归一化坐标、范围和动效状态。 |
 | 显示 | [view.rs](../src/view.rs) · [motion.rs](../src/motion.rs) | 生成中英文读数、无障碍描述、三条图标笔画和展开动画进度。 |
 | 系统窗口 | [platform.rs](../src/platform.rs) · [bar.h](../native/bar.h) | 窗口留在主线程。原生层接收 5 个顶栏字段、两组各 19 个详情字段和 3 个笔画参数。字符串在调用期间复制。 |
+
+面板打开时，采样线程额外传递共享的只读请求快照。仅当新增结算且有窗口持有旧快照时才复制内容。切换会话或重建游标会重置筛选与选择。
 
 采样线程向主线程传递数值快照及当前已验证日志的路径。路径只用于系统文件变更通知，不进入可访问性文本或 MCP 响应。读取结束时再次确认当前会话。若用户在补算期间切换了聊天，旧结果不会作为新会话的数据发布。
 
@@ -30,6 +34,9 @@ cargo test --locked
 cargo build --release --locked
 target/release/speedbar --version
 target/release/speedbar --self-test live > target/preview.png
+target/release/speedbar --self-test overview > target/overview.png
+target/release/speedbar --self-test requests en dark > target/requests.png
+target/release/speedbar --self-test tasks > target/tasks.png
 ```
 
 跨平台打包需要 Python 3 和 LLVM-MinGW 的 macOS 工具链（含 `bin` 和 `LICENSE.TXT`）。本次使用 LLVM-MinGW 20261215 UCRT。把 `LLVM_MINGW` 指向解压后的工具链目录，或将其 `bin` 加入 `PATH`。在仓库根目录执行以下命令。

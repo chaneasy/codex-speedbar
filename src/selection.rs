@@ -229,6 +229,14 @@ pub struct Monitor {
     reader: Reader,
 }
 impl Monitor {
+    /// Call after a successful poll. Subsequent writes copy only if a panel holds this snapshot.
+    pub fn details(&self) -> std::sync::Arc<crate::requests::Details> {
+        self.reader.details()
+    }
+    /// Rebuilds can renumber requests even when the root log path stays unchanged.
+    pub fn revision(&self) -> u64 {
+        self.reader.revision
+    }
     pub fn active_path(&self) -> Option<&Path> {
         self.index
             .threads

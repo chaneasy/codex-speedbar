@@ -1,6 +1,8 @@
 use crate::event::{Counts, Event, Info, Payload};
+use crate::requests::{Details, Request};
 use sha2::{Digest, Sha256};
 use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
 
 type Key = [u8; 32];
 fn key(s: &str) -> Key {
@@ -90,11 +92,14 @@ impl Snapshot {
 pub(crate) struct Totals {
     pub snapshot: Snapshot,
     seen: HashSet<Key>,
+    pub details: Arc<Details>,
+    children: usize,
 }
 
 #[derive(Default)]
 struct Round {
     id: String,
+    number: Option<usize>,
     started: bool,
     incomplete: bool,
     unknown: bool,
@@ -173,6 +178,9 @@ pub(crate) struct Stream {
     ordinal: i64,
     agent: String,
     root: bool,
+    task: Option<usize>,
+    turns: usize,
+    model_name: Arc<str>,
     modern: bool,
     previous: Option<Counts>,
     round: Round,
@@ -193,6 +201,23 @@ impl Stream {
             agent,
             ..Self::default()
         }
+    }
+    fn set_model(&mut self, name: &str) {
+        if name.is_empty() || name == self.model_name.as_ref() {
+            return;
+        }
+        self.model = key(name);
+        // Keep short model slugs only. Do not pass arbitrary log text into UI or spreadsheets.
+        self.model_name = if name.len() <= 64
+            && name.as_bytes()[0].is_ascii_alphanumeric()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._:/+".contains(&b))
+        {
+            Arc::from(name)
+        } else {
+            Arc::default()
+        };
     }
     fn input(&mut self, at: i64) {
         if !self.streaming {
@@ -230,7 +255,7 @@ impl Stream {
         self.last_line = at;
         let kind = p.r#type.as_ref();
         match e.r#type.as_ref() {
-            "turn_context" if !p.model.is_empty() => self.model = key(&p.model),
+            "turn_context" if !p.model.is_empty() => self.set_model(&p.model),
             "response_item" => {
                 if kind.ends_with("_output")
                     || kind == "message"
@@ -260,7 +285,9 @@ impl Stream {
                     "item_completed" => self.window.observe(&p, at, self.pending),
                     "task_started" => {
                         if !self.round.started || p.turn_id != self.round.id {
+                            self.turns += 1;
                             self.round = Round {
+                                number: Some(self.turns),
                                 id: p.turn_id.into_owned(),
                                 started: true,
                                 ..Round::default()
@@ -332,9 +359,12 @@ impl Stream {
                 input_tokens: diff(total.input_tokens, prev.input_tokens),
                 output_tokens: diff(total.output_tokens, prev.output_tokens),
                 cached_input_tokens: diff(total.cached_input_tokens, prev.cached_input_tokens),
+                reasoning_output_tokens: diff(
+                    total.reasoning_output_tokens,
+                    prev.reasoning_output_tokens,
+                ),
                 ..Counts::default()
             };
-            diff(total.reasoning_output_tokens, prev.reasoning_output_tokens);
             diff(
                 total.cache_write_input_tokens,
                 prev.cache_write_input_tokens,
@@ -375,7 +405,20 @@ impl Stream {
             self.round = Round::default();
             start = 0;
         }
+        self.set_model(&p.model);
+        let task = *self.task.get_or_insert_with(|| {
+            if self.root {
+                0
+            } else {
+                a.children += 1;
+                a.children
+            }
+        });
         let r = &mut self.round;
+        if r.number.is_none() && !p.turn_id.is_empty() {
+            self.turns += 1;
+            r.number = Some(self.turns);
+        }
         if r.id.is_empty() {
             r.id.push_str(&p.turn_id);
         }
@@ -386,7 +429,8 @@ impl Stream {
         s.input += input;
         s.output += output;
         s.samples += 1;
-        if let Some(cache) = c.cached_input_tokens.filter(|&n| valid(n) && n <= input) {
+        let cached = c.cached_input_tokens.filter(|&n| valid(n) && n <= input);
+        if let Some(cache) = cached {
             s.cache_input += input;
             r.cache_input += input;
             s.cached += cache;
@@ -395,6 +439,25 @@ impl Stream {
             s.cache_unknown = true;
             r.unknown = true;
         }
+        let ms = (start > 0 && end > start && end - start <= 900000).then_some(end - start);
+        let decode = ms
+            .filter(|_| output > 0)
+            .and_then(|_| window.sample(c.reasoning_output_tokens, output, start, end));
+        Arc::make_mut(&mut a.details).record(Request {
+            number: s.samples,
+            task,
+            turn: r.number,
+            model: Arc::clone(&self.model_name),
+            end,
+            ms,
+            decode: decode.and_then(|d| d.value()),
+            input,
+            cached,
+            output,
+            reasoning: c
+                .reasoning_output_tokens
+                .filter(|&n| valid(n) && n <= output),
+        });
         if !self.root {
             return;
         }
@@ -402,15 +465,12 @@ impl Stream {
         r.decode = None;
         s.last = None;
         s.last_at = 0;
-        if !p.model.is_empty() {
-            self.model = key(&p.model);
-        }
-        if start == 0 || end <= start || end - start > 900000 || output == 0 {
+        let Some(ms) = ms.filter(|_| output > 0) else {
             return;
-        }
+        };
         let rate = Rate {
             output,
-            ms: end - start,
+            ms,
             samples: 1,
         };
         r.requests.add(rate);
@@ -427,7 +487,7 @@ impl Stream {
         s.last = rate.value();
         s.last_at = end;
         r.request = s.last;
-        if let Some(sample) = window.sample(c.reasoning_output_tokens, output, start, end) {
+        if let Some(sample) = decode {
             r.decodes.add(sample);
             r.decode = sample.value();
         }

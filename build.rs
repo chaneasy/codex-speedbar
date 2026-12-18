@@ -1,4 +1,11 @@
 fn main() {
+    for file in [
+        "native/panel.h",
+        "native/panel_darwin.h",
+        "native/panel_windows.h",
+    ] {
+        println!("cargo:rerun-if-changed={file}");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
             // Keep LLVM-MinGW's unwind runtime inside the standalone plugin.
@@ -11,7 +18,7 @@ fn main() {
             .file("native/bar_windows.c")
             .flag_if_supported("/utf-8")
             .compile("speedbar_ui");
-        for lib in ["user32", "gdi32", "advapi32", "shcore"] {
+        for lib in ["user32", "gdi32", "advapi32", "shcore", "comdlg32"] {
             println!("cargo:rustc-link-lib={lib}");
         }
     }
