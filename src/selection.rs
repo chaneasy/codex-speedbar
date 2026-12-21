@@ -5,6 +5,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -12,6 +13,26 @@ use std::{
 pub struct Log {
     pub id: String,
     pub path: PathBuf,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct Session {
+    pub id: String,
+    pub name: Option<String>,
+}
+struct Family {
+    session: Arc<Session>,
+    logs: Vec<Log>,
+}
+
+// Older indexes may lack name. The separate title field can contain the prompt.
+fn session_name(db: &Connection, id: &str) -> Option<String> {
+    let raw: String = db
+        .prepare_cached("SELECT substr(name,1,128) FROM threads WHERE id=?1")
+        .ok()?
+        .query_row([id], |r| r.get(0))
+        .ok()?;
+    let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!name.is_empty()).then_some(name)
 }
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub(crate) struct Identity(u64, u64);
@@ -57,6 +78,15 @@ impl Identity {
     }
 }
 
+fn thread_id(id: &str) -> Option<String> {
+    (id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        }))
+    .then(|| id.to_ascii_lowercase())
+}
+
 fn local_route(raw: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
     let route = value.as_str().or_else(|| value.get("route")?.as_str())?;
@@ -76,17 +106,6 @@ fn local_route(raw: &str) -> Option<String> {
     let (path, query) = route.split_once('?').unwrap_or((route, ""));
     let decoded = percent_decode_str(path).decode_utf8().ok()?;
     let id = decoded.strip_prefix("/local/")?;
-    if id.len() != 36
-        || !id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
-    {
-        return None;
-    }
     let mut host = false;
     for pair in query.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
@@ -101,7 +120,7 @@ fn local_route(raw: &str) -> Option<String> {
             _ => (),
         }
     }
-    Some(id.to_ascii_lowercase())
+    thread_id(id)
 }
 
 const ROUTE: &str = r#"SELECT route.value FROM settings AS owner JOIN settings AS route
@@ -155,7 +174,7 @@ impl<T> Database<T> {
 #[derive(Default)]
 struct Index {
     routes: Option<Database<Option<String>>>,
-    threads: Option<Database<Vec<Log>>>,
+    threads: Option<Database<Family>>,
 }
 impl Index {
     fn selection(&mut self, path: &Path) -> Option<Option<&str>> {
@@ -172,12 +191,12 @@ impl Index {
         }
         Some(state.cache.as_ref()?.1.as_deref())
     }
-    fn family(&mut self, path: &Path, id: &str) -> Option<&[Log]> {
+    fn family(&mut self, path: &Path, id: &str) -> Option<&Family> {
         let (state, v) = Database::check(&mut self.threads, path)?;
         if state
             .cache
             .as_ref()
-            .is_none_or(|(old, logs)| *old != v || logs.first().is_none_or(|log| log.id != id))
+            .is_none_or(|(old, family)| *old != v || family.session.id != id)
         {
             let mut stmt = match state.db.prepare_cached(FAMILY) {
                 Ok(q) => q,
@@ -215,7 +234,11 @@ impl Index {
             {
                 return None;
             }
-            state.cache = Some((v, logs));
+            let session = Arc::new(Session {
+                id: id.to_owned(),
+                name: session_name(&state.db, id),
+            });
+            state.cache = Some((v, Family { session, logs }));
         }
         Some(&state.cache.as_ref()?.1)
     }
@@ -227,6 +250,7 @@ pub struct Monitor {
     threads: PathBuf,
     index: Index,
     reader: Reader,
+    active: bool,
 }
 impl Monitor {
     /// Call after a successful poll. Subsequent writes copy only if a panel holds this snapshot.
@@ -237,15 +261,21 @@ impl Monitor {
     pub fn revision(&self) -> u64 {
         self.reader.revision
     }
+    fn active_family(&self) -> Option<&Family> {
+        if !self.active {
+            return None;
+        }
+        Some(&self.index.threads.as_ref()?.cache.as_ref()?.1)
+    }
+    /// Validated root thread for the last poll, never a child or a stale route.
+    pub fn active_session(&self) -> Option<Arc<Session>> {
+        Some(Arc::clone(&self.active_family()?.session))
+    }
+    pub fn active_id(&self) -> Option<&str> {
+        Some(&self.active_family()?.session.id)
+    }
     pub fn active_path(&self) -> Option<&Path> {
-        self.index
-            .threads
-            .as_ref()?
-            .cache
-            .as_ref()?
-            .1
-            .first()
-            .map(|log| log.path.as_path())
+        Some(&self.active_family()?.logs.first()?.path)
     }
     pub fn new(home: &Path) -> Self {
         Self {
@@ -254,29 +284,43 @@ impl Monitor {
             threads: home.join("state_5.sqlite"),
             index: Index::default(),
             reader: Reader::default(),
+            active: false,
         }
     }
     pub fn poll(&mut self, now: i64) -> Snapshot {
-        if let Some(s) = self.scan(now) {
+        self.sample(now, None)
+    }
+    /// Select exactly the thread supplied by the requesting client. An invalid
+    /// or missing thread must never fall back to the desktop or another client.
+    pub fn poll_thread(&mut self, id: &str, now: i64) -> Snapshot {
+        self.sample(now, Some(id))
+    }
+    fn sample(&mut self, now: i64, requested: Option<&str>) -> Snapshot {
+        self.active = false;
+        if let Some(s) = self.scan(now, requested) {
             return s;
         }
         // Discard failed handles so a repaired or replaced database can recover.
         self.index = Index::default();
         Snapshot::unavailable()
     }
-    fn scan(&mut self, now: i64) -> Option<Snapshot> {
+    fn scan(&mut self, now: i64, requested: Option<&str>) -> Option<Snapshot> {
         if !self.home.is_absolute() {
             return None;
         }
-        let Some(id) = self.index.selection(&self.routes)? else {
+        let selected = match requested {
+            Some(id) => thread_id(id),
+            None => self.index.selection(&self.routes)?.map(str::to_owned),
+        };
+        let Some(id) = selected else {
             return Some(Snapshot::unselected());
         };
-        let id = id.to_owned();
-        let logs = self.index.family(&self.threads, &id)?;
-        let snapshot = self.reader.read(&self.home, logs, now);
-        if self.index.selection(&self.routes)? != Some(&id) {
+        let family = self.index.family(&self.threads, &id)?;
+        let snapshot = self.reader.read(&self.home, &family.logs, now);
+        if requested.is_none() && self.index.selection(&self.routes)? != Some(&id) {
             return Some(Snapshot::unselected());
         }
+        self.active = !snapshot.no_selection && !snapshot.unavailable;
         Some(snapshot)
     }
 }

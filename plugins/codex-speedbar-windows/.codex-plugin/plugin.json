@@ -1,12 +1,12 @@
 {
   "name": "codex-speedbar-windows",
-  "version": "0.5.0",
-  "description": "A floating readout for live speed, tokens and cache hits for the selected local chat in Codex Desktop on Windows x64.",
+  "version": "0.7.0",
+  "description": "Speed, tokens and cache hits for the active Codex Desktop or CLI thread on Windows x64.",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Codex Speedbar (Windows x64)",
     "shortDescription": "Local floating token meter for Windows x64",
     "category": "Productivity",
-    "brandColor": "#00765B"
+    "brandColor": "#1476EF"
   }
 }

@@ -547,18 +547,33 @@ impl Stream {
         if now <= self.in_flight {
             return None;
         }
-        let mut h = Rate::default();
+        let elapsed = (now - self.in_flight) as f64;
+        let mut history = Rate::default();
+        let (mut output, mut duration) = (0., 0.);
         for r in &self.recent {
             if r.model == self.model && r.end <= self.in_flight && r.end >= now - 600000 {
-                h.add(r.rate);
+                history.add(r.rate);
+                // A still-running request is less like samples that finished
+                // much earlier. Fade their influence continuously as it ages.
+                let ms = r.rate.ms as f64;
+                let weight = 1. / (1. + (elapsed / ms).powi(2));
+                output += r.rate.output as f64 * weight;
+                duration += ms * weight;
             }
         }
-        let rate = h.value()?;
-        let weight = (now - self.in_flight).min(h.ms / h.samples);
+        let baseline = history.value()?;
+        if history.samples == 1 {
+            return Some(baseline);
+        }
+        let reference = 1000. * output / duration;
         let measured = self.round.requests;
-        Some(
-            (1000. * measured.output as f64 + rate * weight as f64) / (measured.ms + weight) as f64,
-        )
+        let Some(rate) = measured.value() else {
+            return Some(reference);
+        };
+        // Start at the settled turn average, then give the pending request
+        // more influence. A long turn should not pin the live display.
+        let anchor_ms = measured.ms.min(history.ms / history.samples) as f64;
+        Some(rate + (reference - rate) * elapsed / (anchor_ms + elapsed))
     }
     pub fn live(&self, mut s: Snapshot, now: i64) -> Snapshot {
         if s.catching_up || now - self.last_line > 300000 {

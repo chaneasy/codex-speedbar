@@ -1,7 +1,7 @@
 //! The existing --self-test interface renders deterministic PNGs for UI review.
 use crate::platform;
 use speedbar::{
-    Completed, History, Rate, Snapshot,
+    Completed, History, Rate, Session, Snapshot,
     motion::{Motion, icon},
     view::View,
 };
@@ -9,6 +9,11 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub struct Preview {
     pub selected: Option<usize>,
+    pub task: Option<usize>,
+    pub hovered: Option<usize>,
+    pub message: Option<bool>,
+    pub range: usize,
+    pub scroll: f64,
     pub range_open: bool,
     pub help: Option<usize>,
 }
@@ -67,15 +72,27 @@ pub fn render() {
     let mut preview = Preview::default();
     let mut elapsed = None;
     let mut long_model = false;
+    let mut long_name = false;
     for arg in std::env::args().skip(2) {
         match arg.as_str() {
             "overview" => tab = Tab::Overview,
+            "estimate" => {
+                s.live = 52.3;
+                s.history_only = true;
+                s.estimated = true;
+            }
+            "loading" => s.catching_up = true,
+            "measuring" => s.generating = true,
+            "missing" => s.partial = true,
+            "saved" => preview.message = Some(true),
+            "save-error" => preview.message = Some(false),
             "history" => tab = Tab::History,
             "ranges" => {
                 tab = Tab::History;
                 preview.range_open = true;
             }
             "long-model" => long_model = true,
+            "long-name" => long_name = true,
             "request" => {
                 tab = Tab::Requests;
                 preview.selected = Some(42);
@@ -134,6 +151,10 @@ pub fn render() {
                             d.update(start, open, false);
                             expanded = d.update(start + Duration::from_millis(n), open, false);
                         }
+                        "scroll" => preview.scroll = n as f64,
+                        "hover" => preview.hovered = Some(n as usize),
+                        "task" => preview.task = Some(n as usize),
+                        "range" => preview.range = (n as usize).min(2),
                         "help" => preview.help = (n as usize).checked_sub(1),
                         "trend-ms" => elapsed = Some(n),
                         "frame" => ms = n * 80,
@@ -145,7 +166,7 @@ pub fn render() {
         }
     }
     let mut data = None;
-    if tab != Tab::Overview {
+    if matches!(tab, Tab::History | Tab::Requests | Tab::Tasks) {
         use speedbar::requests::{Details, Request};
         let mut d = Details::default();
         s.input = 0;
@@ -165,7 +186,8 @@ pub fn render() {
                 };
                 let input = 4500 + ((i * 11521) % 22000) as i64;
                 let cached = input * (88 + (i % 11) as i64) / 100;
-                let output = v * (3 + (i % 5) as i64);
+                let ms = 1000 * (3 + (i % 5) as i64);
+                let output = if i == 39 { 88 } else { v * ms / 1000 };
                 s.samples += 1;
                 s.input += input;
                 s.cached += cached;
@@ -177,13 +199,13 @@ pub fn render() {
                     model: if long_model && i == 41 {
                         "W".repeat(64).into()
                     } else if task == 0 {
-                        "codex-proxy/gpt-5.5".into()
+                        "mock/model-pro".into()
                     } else {
-                        "codex-proxy/gpt-5.4-mini".into()
+                        "mock/model-mini".into()
                     },
                     end: 1735697700000 + i as i64 * 12000,
-                    ms: Some(output * 1000 / v),
-                    decode: Some(v as f64 * 1.28),
+                    ms: Some(ms),
+                    decode: Some(output as f64 * 1280. / ms as f64),
                     input,
                     cached: Some(cached),
                     output,
@@ -222,7 +244,21 @@ pub fn render() {
         v.fields[4] = if v.live { "10:24:39" } else { "10:24:36" }.into();
         v.fields[6] = if zh { "10:24:36 完成" } else { "10:24:36" }.into();
     }
-    platform::display(&v, zh);
+    let session = (!s.no_selection && !s.unavailable).then(|| Session {
+        id: "mock-session-0001".into(),
+        name: Some(
+            match (zh, long_name) {
+                (true, false) => "示例会话 · 绘制折线图",
+                (false, false) => "Demo chat · Draw a line chart",
+                (true, true) => "优化实时速度趋势图与会话信息的布局，检查窄屏显示和深色模式",
+                (false, true) => {
+                    "Improve the live speed trend and chat details in both light and dark mode"
+                }
+            }
+            .into(),
+        ),
+    });
+    platform::display(&v, zh, session.as_ref());
     Panel::fixture(tab, data, &s, &v, zh, preview);
     platform::icon(&icon(ms, v.live && !reduced));
     platform::fixture(zh, expanded, dark, up);

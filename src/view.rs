@@ -169,6 +169,9 @@ impl View {
             Some(s.cached),
         );
         f[39] = f[2].clone();
+        if s.cache_unknown && f[2] != EMPTY {
+            f[2] = format!("*{}", f[2]).into();
+        }
         tokens(&mut f[40..], Some(s.input), Some(s.output));
         f[29] = format!("{}{}", grouped(h.completed), l("", " 轮")).into();
         f[31] = rate(h.requests.value(), false);

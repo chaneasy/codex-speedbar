@@ -1,12 +1,4 @@
 // Included by bar_darwin.m. The scene is part of the meter's cached text layer.
-int metricLabelWidth(const PanelItem *label) {
-    @autoreleasepool {
-        NSFont *font = [NSFont monospacedDigitSystemFontOfSize:label->h weight:NSFontWeightRegular];
-        NSAttributedString *line = [[[NSAttributedString alloc] initWithString:@(label->text)
-            attributes:@{NSFontAttributeName:font}] autorelease];
-        return (int)ceil(line.size.width);
-    }
-}
 static NSString *meterDescription;
 static void invalidatePanel(void) {
     @autoreleasepool {
@@ -22,16 +14,21 @@ static void invalidatePanel(void) {
     }
 }
 static void drawPanel(BOOL dark, int top) {
-    NSColor *colors[] = {rgb(dark ? 0xF5F8FA : 0x161D21), rgb(dark ? 0xB5BFC7 : 0x536169),
-                         rgb(dark ? 0x62E4B7 : 0x00765B), rgb(dark ? 0x2E3439 : 0xEFF2F4),
-                         rgb(dark ? 0x40494F : 0xD9DFE3), rgb(dark ? 0x163F37 : 0xE2F5EE),
-                         rgb(dark ? 0xFFC77C : 0x915000), rgb(dark ? 0x202427 : 0xFFFFFF)};
+    NSColor *colors[16];
+    for(int i=0;i<16;i++) colors[i]=rgb(panelColor(dark,i));
     for (int i = 0; i < itemCount; i++) {
         PanelItem a = items[i];
         a.y += top;
         if (a.kind == panelLine) a.h += top;
         NSColor *color = colors[a.ink];
         switch (a.kind) {
+        case panelClip:
+            [NSGraphicsContext saveGraphicsState];
+            NSRectClip(NSMakeRect(a.x, a.y, a.w, a.h));
+            break;
+        case panelUnclip:
+            [NSGraphicsContext restoreGraphicsState];
+            break;
         case panelText: {
             if (a.style & 8) {
                 NSFont *font = [NSFont monospacedSystemFontOfSize:a.h weight:NSFontWeightRegular];
@@ -82,9 +79,20 @@ static void drawPanel(BOOL dark, int top) {
                 NSRectFill(box);
             break;
         }
+        case panelArea: {
+            CGFloat baseline = a.style + top;
+            NSBezierPath *path = [NSBezierPath bezierPath];
+            [path moveToPoint:NSMakePoint(a.x, a.y)];
+            [path lineToPoint:NSMakePoint(a.w, a.h + top)];
+            [path lineToPoint:NSMakePoint(a.w, baseline)];
+            [path lineToPoint:NSMakePoint(a.x, baseline)];
+            [path closePath];
+            shadePath(path, color, baseline - 60, baseline);
+            break;
+        }
         case panelLine: {
             NSBezierPath *line = [NSBezierPath bezierPath];
-            line.lineWidth = a.style;
+            line.lineWidth = a.style == 2 ? 1.7 : a.style;
             line.lineCapStyle = NSLineCapStyleRound;
             [line moveToPoint:NSMakePoint(a.x, a.y)];
             [line lineToPoint:NSMakePoint(a.w, a.h)];

@@ -1,7 +1,7 @@
 //! Narrow ABI shared by the native renderers. The main thread owns the window.
 use crate::trend::{Frame, Point};
 use serde::{Deserialize, Serialize};
-use speedbar::{motion::Stroke, view::View};
+use speedbar::{Session, motion::Stroke, view::View};
 use std::{
     ffi::{CStr, CString, c_char, c_int},
     fs, io,
@@ -29,19 +29,12 @@ unsafe extern "C" {
     fn isChinese() -> c_int;
     fn reduceMotion() -> c_int;
     fn setIconBars(frame: *const Stroke);
-    fn setTrend(
-        points: *const Point,
-        count: c_int,
-        low: f64,
-        high: f64,
-        estimated: c_int,
-        active: c_int,
-        pulse: f64,
-    );
+    fn setTrend(points: *const Point, count: c_int, active: c_int, pulse: f64);
     fn showValues(
         fields: *const *const c_char,
         count: c_int,
         warn: c_int,
+        live: c_int,
         description: *const c_char,
     );
     fn restorePosition(display: *const c_char, right: f64, top: f64);
@@ -99,32 +92,58 @@ pub fn trend(frame: &Frame) {
         setTrend(
             points.as_ptr(),
             points.len() as c_int,
-            frame.low,
-            frame.high,
-            frame.estimated.into(),
             frame.active.into(),
             frame.pulse,
         )
     }
 }
-pub fn display(view: &View, zh: bool) {
+pub fn display(view: &View, zh: bool, session: Option<&Session>) {
     // Pointers are formed only after the last allocation. Both renderers copy
     // the strings synchronously, before the backing buffer goes out of scope.
-    let mut bytes = Vec::with_capacity(96);
-    let offsets = [0, 1, 2].map(|index| {
-        let s = &view.fields[index];
+    let name = session.and_then(|s| s.name.as_deref());
+    let mut bytes = Vec::with_capacity(128 + name.map_or(0, str::len));
+    let fields = &view.fields;
+    let offsets = [
+        fields[0].as_ref(),
+        fields[1].as_ref(),
+        fields[2].as_ref(),
+        session.map_or("—", |s| s.id.as_str()),
+        name.unwrap_or_else(|| match (session.is_some(), zh) {
+            (false, true) if view.warning => "无法读取会话",
+            (false, false) if view.warning => "Unable to read chat",
+            (true, true) => "未命名会话",
+            (true, false) => "Untitled chat",
+            (false, true) => "未选择本地会话",
+            (false, false) => "No local chat",
+        }),
+    ]
+    .map(|s| {
         let pos = bytes.len();
         bytes.extend_from_slice(s.as_bytes());
         bytes.push(0);
         pos
     });
     let ptrs = offsets.map(|offset| bytes[offset..].as_ptr().cast());
-    let description = CString::new(view.description(zh)).unwrap_or_default();
+    let mut description = view.description(zh);
+    if let Some(name) = name {
+        description.push_str(if zh {
+            "，会话名称 "
+        } else {
+            ", Chat name "
+        });
+        description.push_str(name);
+    }
+    if let Some(session) = session {
+        description.push_str(if zh { "，会话 ID " } else { ", Chat ID " });
+        description.push_str(&session.id);
+    }
+    let description = CString::new(description).unwrap_or_default();
     unsafe {
         showValues(
             ptrs.as_ptr(),
             ptrs.len() as i32,
             view.warning.into(),
+            view.live.into(),
             description.as_ptr(),
         )
     }

@@ -13,15 +13,16 @@
 #include <windows.h>
 
 #include "panel.h"
-enum { width = 280, compact = 36, count = 3 };
+// A name can contain 128 Unicode scalars, each up to two UTF-16 units.
+enum { width = 280, valueCapacity = 2 * 128 + 1 };
 static int detail = compact;
 static HWND bar, owner;
 static HMONITOR pinned;
 static RECT area, frame;
-static int dpi = 96, dx, dy, up, drag, focused, zh, dark, warn, moved, dirty;
+static int dpi = 96, dx, dy, up, drag, focused, zh, dark, warn, live, moved, dirty;
 static BarPosition saved;
 static IconStroke strokes[3];
-static wchar_t values[count][128];
+static wchar_t values[valueCount][valueCapacity];
 static HANDLE changes = INVALID_HANDLE_VALUE;
 static double progress;
 static ULONGLONG checkTheme;
@@ -181,21 +182,20 @@ static int offset(int y) {
 }
 static RECT iconRect(void) {
     int d = offset(0);
-    return (RECT){px(10), px(9) + d, px(26), px(25) + d};
+    return (RECT){px(12), px(15) + d, px(28), px(31) + d};
 }
 void setIconBars(const IconStroke *v) {
-    if (!memcmp(strokes, v, sizeof(strokes)))
-        return;
+    if (!memcmp(strokes, v, sizeof(strokes))) return;
     memcpy(strokes, v, sizeof(strokes));
     RECT r = iconRect();
     InvalidateRect(bar, &r, FALSE);
 }
-void showValues(char **v, int n, int warning, const char *description) {
-    if (n != count)
-        return;
+void showValues(char **v, int n, int warning, int active, const char *description) {
+    if (n != valueCount) return;
     warn = warning;
+    live = active;
     for (int i = 0; i < n; i++)
-        wide(v[i], values[i], 128);
+        wide(v[i], values[i], valueCapacity);
     wchar_t text[4096];
     wide(description, text, 4096);
     SetWindowTextW(bar, text);
@@ -229,7 +229,7 @@ static void drawIcon(HDC dc, DWORD tint, DWORD bg) {
                 u -= t * s.dx;
                 v -= t * s.dy;
                 opacity =
-                    fmax(opacity, fmin(1., .5 + (1.5 - sqrt(u * u + v * v)) * scale) * s.alpha);
+                    fmax(opacity, fmin(1., .5 + (1.5 - sqrt(u * u + v * v)) * scale) * s.alpha * (.55 + .225 * i));
             }
             pixels[y * n + x] = blend(bg, tint, opacity);
         }
@@ -282,58 +282,48 @@ static void label(HDC dc, const wchar_t *text, int x, int y, int w, int h, DWORD
     DrawTextW(dc, text, -1, &r, align | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     SelectObject(dc, old);
 }
-// Reuse fonts across animation frames, recreating only after a DPI change.
-static HFONT font(int id) {
-    static int last;
-    static HFONT fonts[4];
-    static const int sizes[] = {11, 11, 13, 15},
-                     weights[] = {450, 550, 650, 680};
-    if (last != dpi) {
-        for (int i = 0; i < 4; i++)
-            if (fonts[i])
-                DeleteObject(fonts[i]);
-        memset(fonts, 0, sizeof(fonts));
-        last = dpi;
+// Shade a single segment of a plot down to its baseline. Draw the vertical
+// strips in the current clip, so a partially exposed panel stays clipped.
+static void shadeSegment(HDC dc, POINT a, POINT b, int bottom, int height, DWORD ink) {
+    if (b.x <= a.x || height <= 0) return;
+    POINT area[] = {a, b, {b.x, bottom}, {a.x, bottom}};
+    HRGN region = CreatePolygonRgn(area, 4, WINDING);
+    if (!region) return;
+    int saved = SaveDC(dc);
+    if (saved) {
+        ExtSelectClipRgn(dc, region, RGN_AND);
+        for (int y = min(a.y, b.y); y < bottom; y++) {
+            RECT scan = {a.x, y, b.x, y + 1};
+            SetDCBrushColor(dc, color(blend(background, ink, .2 * (bottom - y) / height)));
+            FillRect(dc, &scan, GetStockObject(DC_BRUSH));
+        }
+        RestoreDC(dc, saved);
     }
-    if (!fonts[id])
-        fonts[id] = CreateFontW(-px(sizes[id]), 0, 0, 0, weights[id], 0, 0, 0, DEFAULT_CHARSET, 0,
-                                0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    return fonts[id];
+    DeleteObject(region);
 }
-// Detail coordinates start at compact even when offset() moves them above the meter.
-static int trendTop(void) { return up ? detail - trendHeight : compact; }
+#include "panel_windows.h"
 static void invalidateTrend(void) {
-    if (frame.bottom - frame.top <= px(compact)) return;
-    int y = trendTop(), d = offset(y);
-    RECT r = {px(10), px(y + 2) + d, px(270), px(y + trendHeight - 2) + d};
+    int d = offset(0);
+    RECT r = {px(plotLeft - 7), px(7) + d, px(plotRight + 7), px(39) + d};
     InvalidateRect(bar, &r, FALSE);
 }
-static void drawTrend(HDC dc, DWORD rule, DWORD muted, DWORD accent) {
-    if (!trendCount || detail == compact + panelHeight) return;
-    int y = trendTop(), d = offset(y);
-    DWORD ink = reveal(trendActive ? accent : muted, y + 30);
-    wchar_t range[96];
-    if (trendLow == trendHigh)
-        swprintf(range, 96, L"%ls%.1f tok/s", trendEstimated ? L"≈" : L"", trendLow);
-    else
-        swprintf(range, 96, L"%ls%.1f–%.1f tok/s", trendEstimated ? L"≈" : L"", trendLow, trendHigh);
-    label(dc, zh ? L"速度趋势 · 24 秒" : L"Speed trend · 24s", 14, y + 3, 108, 18, muted, font(1), DT_LEFT);
-    label(dc, range, 122, y + 3, 144, 18, muted, font(0), DT_RIGHT);
-    fill(dc, 16, y + 45, 248, 1, 0, rule);
-    POINT path[trendLimit + 3];
-    int left = px(16), right = px(264), bottom = px(y + 45) + d;
+static void drawTrend(HDC dc) {
+    if (!trendCount) return;
+    int d = offset(0);
+    DWORD ink = panelColor(dark, trendActive ? 12 : 13);
+    POINT path[trendLimit];
+    int left = px(wcslen(values[1]) >= 6 ? plotLeft + 12 : plotLeft), right = px(plotRight),
+        bottom = px(plotBottom) + d;
     for (int i = 0; i < trendCount; i++) {
         path[i].x = left + (int)round((right - left) * trend[i].x);
-        path[i].y = px(y + 24) + d + (int)round(px(17) * trend[i].y);
+        path[i].y = px(plotTop) + d + (int)round(px(plotHeight) * trend[i].y);
     }
     int tip = path[trendCount - 1].y;
     right = path[trendCount - 1].x;
-    path[trendCount] = (POINT){right, bottom};
-    path[trendCount + 1] = (POINT){path[0].x, bottom};
     HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
     HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(DC_BRUSH));
-    SetDCBrushColor(dc, color(blend(background, ink, .10)));
-    Polygon(dc, path, trendCount + 2);
+    for (int i = 1; i < trendCount; i++)
+        shadeSegment(dc, path[i - 1], path[i], bottom, px(plotBottom - plotTop), ink);
     HPEN pen = CreatePen(PS_SOLID, px(2), color(ink));
     if (pen) {
         SelectObject(dc, pen);
@@ -352,18 +342,52 @@ static void drawTrend(HDC dc, DWORD rule, DWORD muted, DWORD accent) {
     SelectObject(dc, oldBrush);
     SelectObject(dc, oldPen);
 }
-#include "panel_windows.h"
+static void header(HDC dc, DWORD tint, int empty) {
+    DWORD ink = panelColor(dark, 0), muted = panelColor(dark, 1);
+    int badge = empty ? (zh ? 62 : 86) : 30;
+    fill(dc, 34, 13, badge, 20, 5, panelColor(dark, warn ? 14 : live ? 5 : 3));
+    label(dc, values[0], 34, 13, badge, 20, tint, panelFont(1, 11), DT_CENTER);
+    if (!empty) {
+        int d = offset(0), right = wcslen(values[1]) >= 6 ? plotLeft + 12 : plotLeft;
+        RECT speed = {px(70), d + px(11), px(right - 4), d + px(35)};
+        HGDIOBJ old = SelectObject(dc, panelFont(1, 18));
+        SetTextColor(dc, color(ink));
+        drawMeasurement(dc, speed, 1, 18, values[1], L"tok/s", muted, DT_LEFT);
+        SelectObject(dc, old);
+    }
+    if (empty && warn)
+        label(dc, zh ? L"请检查本地数据" : L"Check chat data", zh ? 104 : 128, 13, zh ? 99 : 80, 20, tint,
+              panelFont(0, 10), DT_LEFT);
+    DWORD hit = values[2][0] == L'*' ? panelColor(dark, 6) : panelColor(dark, 8);
+    label(dc, values[2], 211, 6, 55, 20, wcscmp(values[2], L"—") ? hit : muted, panelFont(1, 14), DT_RIGHT);
+    label(dc, zh ? L"缓存命中" : L"Cache hit", 210, 25, 56, 14, muted, panelFont(0, 10), DT_RIGHT);
+    drawTrend(dc);
+    fill(dc, 13, 45, 14, 11, 4, muted);
+    fill(dc, 14, 46, 12, 9, 3, background);
+    for (int i = 0; i < 3; i++)
+        fill(dc, 16 + i * 3, 50, 1, 1, 0, muted);
+    label(dc, values[4], sessionValueX, 42, sessionWidth, sessionRowHeight,
+          wcscmp(values[3], L"—") ? ink : muted, panelFont(1, 11), DT_LEFT);
+    int idSize = 10;
+    for (; idSize > 8; --idSize) {
+        SIZE extent = {0};
+        HGDIOBJ old = SelectObject(dc, panelFont(2, idSize));
+        GetTextExtentPoint32W(dc, values[3], (int)wcslen(values[3]), &extent);
+        SelectObject(dc, old);
+        if (extent.cx <= px(sessionWidth)) break;
+    }
+    const wchar_t *idText =
+        wcscmp(values[3], L"—") ? values[3] : (zh ? L"会话 ID 暂不可用" : L"Chat ID unavailable");
+    label(dc, idText, sessionValueX, 58, sessionWidth, sessionRowHeight, muted, panelFont(2, idSize),
+          DT_LEFT);
+}
 static void paint(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC dst = BeginPaint(hwnd, &ps);
-    if (!dst)
-        return;
-    DWORD bg = background = dark ? 0x202427 : 0xffffff, ink = dark ? 0xf5f8fa : 0x161d21,
-          muted = dark ? 0xb5bfc7 : 0x536169, accent = dark ? 0x62e4b7 : 0x00765b;
-    DWORD rule = dark ? 0x40494f : 0xd9dfe3,
-          outline = dark ? 0x50595f : 0xcdd5da, warning = dark ? 0xffc77c : 0x915000;
+    if (!dst) return;
+    DWORD bg = background = panelColor(dark, 7), rule = panelColor(dark, 4), outline = panelColor(dark, 11);
     int empty = !wcscmp(values[1], L"—");
-    DWORD tint = warn ? warning : empty ? muted : accent;
+    DWORD tint = panelColor(dark, warn ? 6 : live ? 12 : 1);
     RECT ir = iconRect(), r = ps.rcPaint;
     if (r.left >= ir.left && r.right <= ir.right && r.top >= ir.top && r.bottom <= ir.bottom) {
         drawIcon(dst, tint, bg);
@@ -377,29 +401,14 @@ static void paint(HWND hwnd) {
     HGDIOBJ prev = bitmap ? SelectObject(mem, bitmap) : NULL;
     paintRect(dc, (RECT){0, 0, w, h}, 0, outline);
     int b = px(1);
-    paintRect(dc, (RECT){b, b, w - b, h - b}, px(12) - b, bg);
+    paintRect(dc, (RECT){b, b, w - b, h - b}, px(15) - b, bg);
     drawIcon(dc, tint, bg);
     SetBkMode(dc, TRANSPARENT);
-    if (empty)
-        label(dc, values[0], 32, 0, 123, 36, muted, font(1), DT_LEFT);
-    else {
-        label(dc, values[0], 32, 0, 32, 36, ink, font(1), DT_LEFT);
-        label(dc, values[1], 64, 0, 54, 36, ink, font(wcslen(values[1]) < 6 ? 3 : 2), DT_RIGHT);
-        label(dc, L"tok/s", 122, 0, 33, 36, muted, font(0), DT_LEFT);
-    }
-    fill(dc, 155, 11, 1, 14, 0, rule);
-    label(dc, zh ? L"缓存命中" : L"Cache hit", 156, 0, 60, 36, ink, font(1), DT_CENTER);
-    label(dc, values[2], 216, 0, 54, 36, wcscmp(values[2], L"—") ? accent : muted, font(2),
-          DT_RIGHT);
+    header(dc, tint, empty);
     if (h > px(compact)) {
-        if (up)
-            paintRect(dc, (RECT){px(10), offset(0) - px(1), px(270), offset(0)}, 0, rule);
-        else
-            fill(dc, 10, compact, 260, 1, 0, rule);
-        drawTrend(dc, rule, muted, accent);
+        if (up) paintRect(dc, (RECT){px(14), offset(0) - px(1), px(266), offset(0)}, 0, rule);
         int top = panelTop();
-        if (r.bottom > top && r.top < top + px(panelHeight))
-            drawPanel(dc, top);
+        if (r.bottom > top && r.top < top + px(panelHeight)) drawPanel(dc, top);
     }
     if (bitmap) {
         BitBlt(dst, 0, 0, w, h, mem, 0, 0, SRCCOPY);
@@ -442,15 +451,9 @@ static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     }
-    case WM_MOUSEWHEEL: {
-        static int wheelDelta;
-        wheelDelta += GET_WHEEL_DELTA_WPARAM(w);
-        if (abs(wheelDelta) >= WHEEL_DELTA) {
-            postPanel(wheelDelta > 0 ? panelPrev : panelNext);
-            wheelDelta = 0;
-        }
+    case WM_MOUSEWHEEL:
+        scrollPanel(-(double)GET_WHEEL_DELTA_WPARAM(w) * scrollStep / WHEEL_DELTA);
         return 0;
-    }
     case WM_SETCURSOR:
         if (LOWORD(l) == HTCLIENT) {
             POINT p;
@@ -501,10 +504,7 @@ void setupBar(void) {
 }
 void presentBar(double fraction) {
     progress = fraction;
-    int baseHeight = compact + panelHeight;
-    detail = baseHeight;
-    if (trendCount && area.bottom - area.top >= px(baseHeight + trendHeight + 12))
-        detail += trendHeight;
+    detail = compact + panelHeight;
     int w = px(width), h = px(compact) + (int)round((px(detail) - px(compact)) * progress);
     int gap = px(6), height = area.bottom - area.top;
     int x = max(area.left + gap, area.right - max(gap, dx) - w);
@@ -521,7 +521,7 @@ void presentBar(double fraction) {
         focused = 1;
         SetWindowPos(bar, HWND_TOP, x, y, w, h,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW | (raise ? 0 : SWP_NOZORDER));
-        HRGN region = CreateRoundRectRgn(0, 0, w + 1, h + 1, 2 * px(12), 2 * px(12));
+        HRGN region = CreateRoundRectRgn(0, 0, w + 1, h + 1, 2 * px(15), 2 * px(15));
         if (region && !SetWindowRgn(bar, region, TRUE))
             DeleteObject(region);
         InvalidateRect(bar, NULL, FALSE);
@@ -579,3 +579,4 @@ int tickBar(int direct, int moving, int pulse) {
         hoverPanel(-1, -1);
     return hover ? 2 : 1;
 }
+

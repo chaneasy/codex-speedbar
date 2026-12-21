@@ -8,4 +8,4 @@ mod selection;
 pub mod view;
 pub use metrics::{Completed, History, Rate, Snapshot, replay};
 pub use reader::Reader;
-pub use selection::{Log, Monitor};
+pub use selection::{Log, Monitor, Session};

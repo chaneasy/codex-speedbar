@@ -10,8 +10,8 @@ use std::{fmt::Write, sync::Arc};
 mod layout;
 use layout::Scene;
 unsafe extern "C" {
-    fn takePanelEvent(x: *mut i32, y: *mut i32) -> i32;
-    fn showPanel(items: *const layout::Item, count: i32, height: i32);
+    fn takePanelEvent(x: *mut i32, y: *mut i32, delta: *mut f64) -> i32;
+    fn showPanel(items: *const layout::Item, count: i32, height: i32, scroll_step: i32);
     fn hidePanel();
     fn exportPanel(bytes: *const u8, length: i32, json: i32) -> i32;
 }
@@ -40,8 +40,7 @@ enum Action {
     Sort(Sort),
     ToggleRange,
     Range(usize),
-    Prev,
-    Next,
+    Scroll(f64),
     Export(bool),
 }
 #[derive(Default)]
@@ -50,8 +49,7 @@ pub struct Panel {
     sort: Sort,
     ascending: bool,
     range_open: bool,
-    page: usize,
-    pages: usize,
+    scroll: f64,
     selected: Option<usize>,
     task: Option<usize>,
     range: usize,
@@ -69,19 +67,22 @@ impl Panel {
         }
     }
     pub fn needs_details(&self) -> bool {
-        self.tab != Tab::Overview
+        matches!(self.tab, Tab::History | Tab::Requests | Tab::Tasks)
     }
     pub fn events(&mut self, sampler: &mut Sampler) {
         let inspecting = self.needs_details();
-        let (mut x, mut y) = (0, 0);
-        let action = match unsafe { takePanelEvent(&mut x, &mut y) } {
+        let (mut x, mut y, mut delta) = (0, 0, 0.);
+        let action = match unsafe { takePanelEvent(&mut x, &mut y, &mut delta) } {
             1 if self.tab == Tab::Overview => {
                 self.dirty |= self.scene.hover(x, y);
                 None
             }
+            1 if matches!(self.tab, Tab::Requests | Tab::History) && self.selected.is_none() => {
+                self.dirty |= self.scene.hover_data(x, y);
+                None
+            }
             2 => self.click(x, y),
-            3 if self.selected.is_none() && self.page > 0 => Some(Action::Prev),
-            4 if self.selected.is_none() && self.page + 1 < self.pages => Some(Action::Next),
+            3 => Some(Action::Scroll(delta)),
             _ => None,
         };
         if let Some(a) = action {
@@ -103,8 +104,10 @@ impl Panel {
         hit
     }
     fn apply(&mut self, a: Action) {
-        self.dirty = true;
-        self.message = None;
+        if !matches!(a, Action::Scroll(_)) {
+            self.dirty = true;
+            self.message = None;
+        }
         match a {
             Action::Tab(tab) => {
                 self.reset();
@@ -115,6 +118,9 @@ impl Panel {
                 if self.tab != Tab::Requests {
                     self.reset();
                     self.tab = Tab::Requests;
+                    if let Some(d) = &self.data {
+                        self.scroll = Scene::offset_for_request(&self.filtered(d), n);
+                    }
                 }
                 self.selected = Some(n);
             }
@@ -123,8 +129,13 @@ impl Panel {
                 self.tab = Tab::Requests;
                 self.task = Some(i);
             }
-            Action::Prev => self.page = self.page.saturating_sub(1),
-            Action::Next => self.page = (self.page + 1).min(self.pages.saturating_sub(1)),
+            Action::Scroll(delta) => {
+                if self.scene.scroll_limit > 0 && self.selected.is_none() {
+                    let next = (self.scroll + delta).clamp(0., f64::from(self.scene.scroll_limit));
+                    self.dirty |= self.scroll.round() != next.round();
+                    self.scroll = next;
+                }
+            }
             Action::ToggleRange => self.range_open = !self.range_open,
             Action::Range(i) => {
                 self.range = i;
@@ -133,7 +144,7 @@ impl Panel {
             Action::Sort(s) => {
                 self.ascending = self.sort == s && !self.ascending;
                 self.sort = s;
-                self.page = 0;
+                self.scroll = 0.;
             }
             Action::Export(json) => {
                 if let Some(d) = &self.data {
@@ -156,14 +167,11 @@ impl Panel {
                 }
             }
         }
-        if matches!(a, Action::Prev | Action::Next) {
-            self.selected = None;
-        }
     }
     fn reset(&mut self) {
         self.task = None;
         self.range_open = false;
-        self.page = 0;
+        self.scroll = 0.;
         self.selected = None;
         self.sort = Sort::Time;
         self.ascending = false;
@@ -197,7 +205,9 @@ impl Panel {
     }
     pub fn refresh(&mut self, sampler: &Sampler, view: &View, zh: bool, changed: bool) {
         if self.revision != sampler.revision || (self.data.is_some() && sampler.details.is_none()) {
-            self.reset();
+            if self.needs_details() {
+                self.reset();
+            }
             self.message = None;
             self.revision = sampler.revision;
             self.dirty = true;
@@ -220,7 +230,14 @@ impl Panel {
         self.dirty = false;
         let mut scene = std::mem::take(&mut self.scene);
         scene.render(self, snapshot, view, zh);
-        unsafe { showPanel(scene.items.as_ptr(), scene.items.len() as i32, scene.height) };
+        unsafe {
+            showPanel(
+                scene.items.as_ptr(),
+                scene.items.len() as i32,
+                scene.height,
+                scene.scroll_step,
+            )
+        };
         self.scene = scene;
     }
     #[cfg(target_os = "macos")]
@@ -236,10 +253,15 @@ impl Panel {
             tab,
             data: data.map(Arc::new),
             selected: preview.selected,
+            task: preview.task,
+            message: preview.message,
+            range: preview.range,
+            scroll: preview.scroll,
             range_open: preview.range_open,
             ..Self::default()
         };
         p.scene.help = preview.help;
+        p.scene.hovered = preview.hovered;
         p.draw(s, view, zh);
     }
 }
@@ -355,7 +377,7 @@ mod tests {
         let mut p = Panel::default();
         assert!(!p.needs_details());
         let mut scene = scene(&mut p);
-        assert_eq!(scene.height, 266);
+        assert_eq!(scene.height, 318);
         assert!(scene.pick(13, 100).is_none());
         for s in [
             Snapshot::unselected(),
@@ -363,14 +385,14 @@ mod tests {
             Snapshot::unavailable(),
         ] {
             scene.render(&mut p, &s, &View::new(&s, true), true);
-            assert_eq!(scene.height, 30);
+            assert_eq!(scene.height, 35);
             assert!(scene.pick(172, 15).is_none());
         }
     }
     #[test]
-    fn history_and_paging_preserve_the_selected_request_on_append() {
+    fn history_and_scrolling_preserve_the_selected_request_on_append() {
         let mut p = example();
-        click(&mut p, 105, 15);
+        click(&mut p, 88, 13);
         assert!(p.tab == Tab::History && p.needs_details());
         click(&mut p, 240, 47);
         assert!(p.range_open);
@@ -378,12 +400,13 @@ mod tests {
         click(&mut p, 223, 99);
         assert!(!p.range_open);
         assert_eq!(p.range, 1);
-        click(&mut p, 265, 68);
+        click(&mut p, 261, 89);
         assert!(p.tab == Tab::Requests);
         assert_eq!(p.selected, Some(28));
         click(&mut p, 36, 46);
-        click(&mut p, 90, 250);
-        click(&mut p, 100, 220);
+        p.scene = scene(&mut p);
+        p.apply(Action::Scroll(180.));
+        click(&mut p, 100, 232);
         assert_eq!(p.selected, Some(19));
         Arc::make_mut(p.data.as_mut().unwrap()).record(Request {
             number: 29,
@@ -391,31 +414,91 @@ mod tests {
             ..Default::default()
         });
         scene(&mut p);
-        assert_eq!((p.page, p.selected), (2, Some(19)));
+        assert_eq!((p.scroll, p.selected), (180., Some(19)));
         click(&mut p, 36, 46);
-        click(&mut p, 22, 250);
-        assert_eq!((p.page, p.selected), (1, None));
+        assert_eq!((p.scroll, p.selected), (180., None));
+        p.scene = scene(&mut p);
+        p.apply(Action::Scroll(-36.));
+        assert_eq!(p.scroll, 144.);
+    }
+    #[test]
+    fn scrolling_clips_partial_request_rows_and_keeps_the_same_offset_after_back() {
+        let mut p = example();
+        click(&mut p, 151, 13);
+        p.scene = scene(&mut p);
+        p.apply(Action::Scroll(11.25));
+        p.apply(Action::Scroll(0.75));
+        assert_eq!(p.scroll, 12.);
+        p.scene = scene(&mut p);
+        assert!(matches!(p.click(16, 57), Some(Action::Sort(Sort::Time))));
+        assert!(matches!(p.click(16, 60), Some(Action::Select(28))));
+        assert!(matches!(p.click(16, 86), Some(Action::Select(27))));
+        assert!(matches!(p.click(16, 249), Some(Action::Select(23))));
+        assert!(p.click(16, 250).is_none());
+        click(&mut p, 16, 249);
+        p.scene = scene(&mut p);
+        assert_eq!(p.scene.scroll_step, 0);
+        p.apply(Action::Scroll(-9.));
+        click(&mut p, 36, 46);
+        assert_eq!(p.scroll, 12.);
+        p.scene = scene(&mut p);
+        p.apply(Action::Scroll(9999.));
+        assert_eq!(p.scroll, 23. * 38.);
+        assert!(matches!(
+            scene(&mut p).pick(16, 249),
+            Some(Action::Select(1))
+        ));
+        click(&mut p, 102, 44);
+        assert_eq!(p.scroll, 0.);
+    }
+    #[test]
+    fn scrolling_tasks_hits_the_visible_source_and_stops_at_the_last_row() {
+        let mut data = Details::default();
+        for task in 0..9 {
+            data.record(Request {
+                task,
+                number: task + 1,
+                ..Request::default()
+            });
+        }
+        let mut p = Panel {
+            tab: Tab::Tasks,
+            data: Some(Arc::new(data)),
+            ..Panel::default()
+        };
+        p.scene = scene(&mut p);
+        assert_eq!(p.scene.scroll_step, 64);
+        p.apply(Action::Scroll(65.));
+        p.scene = scene(&mut p);
+        assert!(matches!(p.click(16, 62), Some(Action::Task(1))));
+        assert!(matches!(p.click(16, 253), Some(Action::Task(4))));
+        assert!(p.click(16, 254).is_none());
+        p.apply(Action::Scroll(9999.));
+        assert_eq!(p.scroll, 384.);
+        click(&mut p, 16, 229);
+        assert_eq!(p.task, Some(8));
+        assert_eq!(p.scroll, 0.);
     }
     #[test]
     fn sorting_and_drilling_into_a_task_use_the_displayed_subset() {
         let mut p = example();
         let data = p.data.clone().unwrap();
-        click(&mut p, 166, 15);
+        click(&mut p, 151, 13);
         click(&mut p, 105, 44);
         assert_eq!(p.filtered(&data).last().unwrap().number, 25);
         click(&mut p, 105, 44);
         assert_eq!(p.filtered(&data)[0].number, 1);
-        click(&mut p, 245, 15);
-        click(&mut p, 52, 111);
+        click(&mut p, 208, 13);
+        click(&mut p, 52, 144);
         assert_eq!(p.task, Some(1));
         assert_eq!(p.filtered(&data).len(), 14);
-        click(&mut p, 166, 15);
+        click(&mut p, 151, 13);
         assert_eq!(p.filtered(&data).len(), 28);
     }
     #[test]
     fn range_menu_selects_one_option_and_consumes_outside_clicks() {
         let mut p = example();
-        click(&mut p, 105, 15);
+        click(&mut p, 88, 13);
         click(&mut p, 220, 47);
         click(&mut p, 220, 123);
         assert_eq!(p.range, 2);
@@ -431,7 +514,7 @@ mod tests {
         click(&mut p, 200, 75);
         assert_eq!(p.range, 0);
         click(&mut p, 220, 47);
-        click(&mut p, 165, 15);
+        click(&mut p, 151, 13);
         assert!(!p.range_open && p.tab == Tab::Requests);
     }
     #[test]

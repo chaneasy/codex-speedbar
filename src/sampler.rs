@@ -1,7 +1,7 @@
 //! One blocking worker. Reads never queue behind animation frames. Invalidating
 //! a generation on hide prevents a late result from resurfacing after a switch.
 use crate::{platform, trend::Trend};
-use speedbar::{Monitor, Snapshot, requests::Details};
+use speedbar::{Monitor, Session, Snapshot, requests::Details};
 use std::sync::Arc;
 use std::{
     path::PathBuf,
@@ -13,6 +13,7 @@ struct Sample {
     epoch: u64,
     revision: u64,
     value: Snapshot,
+    session: Option<Arc<Session>>,
     details: Option<Arc<Details>>,
     path: Option<PathBuf>,
 }
@@ -39,6 +40,7 @@ impl Worker {
                         epoch,
                         revision: monitor.revision(),
                         value,
+                        session: monitor.active_session(),
                         path,
                         details,
                     })
@@ -62,6 +64,7 @@ pub struct Sampler {
     dirty: bool,
     path: Option<PathBuf>,
     pub snapshot: Option<Snapshot>,
+    pub session: Option<Arc<Session>>,
     pub details: Option<Arc<Details>>,
     pub revision: u64,
     pub trend: Trend,
@@ -78,6 +81,7 @@ impl Sampler {
             dirty: false,
             path: None,
             snapshot: None,
+            session: None,
             details: None,
             revision: 0,
             trend: Trend::default(),
@@ -92,6 +96,7 @@ impl Sampler {
             self.epoch += 1;
             self.last = None;
             self.snapshot = None;
+            self.session = None;
             self.details = None;
             self.trend = Trend::default();
             self.dirty = false;
@@ -112,8 +117,13 @@ impl Sampler {
         if let Ok(result) = w.results.try_recv() {
             self.busy = false;
             if result.epoch == self.epoch {
+                // Renaming a chat refreshes the label without restarting the trend.
+                let changed = self.session != result.session;
+                let switched =
+                    self.session.as_ref().map(|s| &s.id) != result.session.as_ref().map(|s| &s.id);
                 self.trend
-                    .observe(&result.value, now, self.path != result.path);
+                    .observe(&result.value, now, switched || self.path != result.path);
+                self.session = result.session;
                 self.details = if inspect { result.details } else { None };
                 self.revision = result.revision;
                 if self.path != result.path {
@@ -123,15 +133,22 @@ impl Sampler {
                 if result.value.catching_up {
                     self.last = None;
                 }
-                if self.snapshot != Some(result.value) {
+                if changed || self.snapshot != Some(result.value) {
                     self.snapshot = Some(result.value);
                     update = self.snapshot;
                 }
             }
         }
         self.dirty |= platform::changed();
-        // Coalesce bursts. The slower scan also checks WAL changes and child logs.
-        let delay = Duration::from_millis(if self.dirty { 80 } else { 500 });
+        // Use the faster cadence only while a request is in flight. During
+        // tools and idle periods file notifications still wake the sampler.
+        let delay = Duration::from_millis(if self.dirty {
+            80
+        } else if self.snapshot.is_some_and(|s| s.generating) {
+            150
+        } else {
+            500
+        });
         if !self.busy && self.last.is_none_or(|t| now.duration_since(t) >= delay) {
             if w.request.try_send((self.epoch, inspect)).is_ok() {
                 self.busy = true;

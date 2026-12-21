@@ -1,11 +1,13 @@
-//! The stdio service owns lifecycle only. No log data enters the protocol.
-use crate::VERSION;
+//! Only the statusline resource can return aggregated metrics.
+use crate::{VERSION, status};
 use serde_json::{Value, json};
+use speedbar::Monitor;
 use std::io::{self, BufRead, Read, Write};
+use std::path::Path;
 
 const MAX_FRAME: u64 = 2 << 20;
-#[derive(Default)]
 struct Server {
+    monitor: Monitor,
     initialized: bool,
     started: bool,
 }
@@ -46,11 +48,23 @@ impl Server {
                     _ => "2025-11-25",
                 };
                 self.initialized = true;
-                json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"codex-speedbar","version":VERSION}})
+                json!({"protocolVersion":version,"capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"codex-speedbar","version":VERSION}})
             }
-            "tools/list" if self.initialized => json!({"tools":[]}),
-            "tools/list" => return Some(error(id.clone(), -32000, "Not initialized")),
-            "resources/list" => json!({"resources":[]}),
+            _ if !self.initialized => return Some(error(id.clone(), -32000, "Not initialized")),
+            "tools/list" => json!({"tools":[status::descriptor()]}),
+            "tools/call" if r["params"]["name"] == "speedbar_statusline" => {
+                json!({"content":[{"type":"text","text":"Select Codex Speedbar in /statusline."}]})
+            }
+            "resources/list" => {
+                json!({"resources":[{"name":"Speedbar","uri":status::URI,"mimeType":"application/json"}]})
+            }
+            "resources/read" => {
+                if r["params"]["uri"] != status::URI {
+                    return Some(error(id.clone(), -32002, "Unknown resource"));
+                }
+                let tree = status::footer(&mut self.monitor, &r["params"]["_meta"]);
+                json!({"contents":[{"uri":status::URI,"mimeType":"application/json","text":tree.to_string()}]})
+            }
             "resources/templates/list" => json!({"resourceTemplates":[]}),
             _ => return Some(error(id.clone(), -32601, "Unknown method")),
         };
@@ -63,9 +77,14 @@ fn error(id: Value, code: i32, message: &str) -> Value {
 pub fn serve(
     mut input: impl BufRead,
     mut out: impl Write,
+    home: &Path,
     mut start: impl FnMut(),
 ) -> io::Result<()> {
-    let mut server = Server::default();
+    let mut server = Server {
+        monitor: Monitor::new(home),
+        initialized: false,
+        started: false,
+    };
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -86,14 +105,14 @@ pub fn serve(
 mod tests {
     use super::*;
     #[test]
-    fn initialization_is_idempotent_and_exposes_nothing() {
+    fn initialization_is_idempotent_and_advertises_the_footer() {
         let hello = json!({"method":"initialize","id":1,"jsonrpc":"2.0","params":{"clientInfo":{},"capabilities":{},"protocolVersion":"2025-06-18"}});
         let init = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
         let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
         let requests = format!("{init}\n{list}\n{hello}\n{init}\n{init}\n{list}\nbroken\n");
         let mut calls = 0;
         let mut out = vec![];
-        serve(requests.as_bytes(), &mut out, || calls += 1).unwrap();
+        serve(requests.as_bytes(), &mut out, Path::new(""), || calls += 1).unwrap();
         assert_eq!(calls, 1);
         let replies: Vec<Value> = serde_json::Deserializer::from_slice(&out)
             .into_iter()
@@ -101,7 +120,10 @@ mod tests {
             .collect();
         assert_eq!(replies.len(), 4);
         assert_eq!(replies[0]["error"]["code"], -32000);
-        assert_eq!(replies[2]["result"], json!({"tools":[]}));
+        assert_eq!(
+            replies[2]["result"]["tools"][0]["_meta"]["openai/ui"]["entrypoints"][0],
+            json!({"type":"statusline", "resourceUri":status::URI})
+        );
         assert_eq!(replies[3]["error"]["code"], -32700);
     }
 }

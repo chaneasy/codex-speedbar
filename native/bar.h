@@ -10,9 +10,10 @@ void presentBar(double fraction);
 typedef struct { double x, dx, dy, alpha; } IconStroke;
 void setIconBars(const IconStroke *frame);
 typedef struct { double x, y; } TrendPoint;
-void setTrend(const TrendPoint *points, int count, double low, double high,
-              int estimated, int active, double pulse);
-void showValues(char **fields, int count, int warn, const char *description);
+void setTrend(const TrendPoint *points, int count, int active, double pulse);
+// Mode, speed, cache hit rate, local chat ID and local chat name.
+enum { valueCount = 5, sessionRowHeight = 16, sessionValueX = 34, sessionWidth = 232 };
+void showValues(char **fields, int count, int warn, int live, const char *description);
 void drawFixture(int chinese, double fraction, int dark, int up);
 typedef struct { char display[64]; double right, top; } BarPosition;
 void restorePosition(const char *display, double right, double top);

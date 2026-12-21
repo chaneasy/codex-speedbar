@@ -23,20 +23,8 @@ static HFONT panelFont(int face, int size) {
                          CLEARTYPE_QUALITY, 0, face == 2 ? L"Consolas" : L"Segoe UI");
     return *f;
 }
-int metricLabelWidth(const PanelItem *label) {
-    HDC dc = CreateCompatibleDC(NULL);
-    if (!dc) return label->w;
-    wchar_t str[128];
-    wide(label->text, str, 128);
-    HGDIOBJ old = SelectObject(dc, panelFont(0, label->h));
-    RECT bounds = {0};
-    DrawTextW(dc, str, -1, &bounds, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(dc, old);
-    DeleteDC(dc);
-    return bounds.right ? MulDiv(bounds.right, 96, dpi) : label->w;
-}
-static void drawMeasurement(HDC dc, RECT box, int face, int size, const wchar_t *value,
-                            const wchar_t *unit, DWORD muted) {
+static void drawMeasurement(HDC dc, RECT box, int face, int size, const wchar_t *value, const wchar_t *unit,
+                            DWORD muted, UINT align) {
     SIZE number = {0}, suffix = {0};
     int gap = px(3), width = box.right - box.left;
     for (;; size--) {
@@ -46,7 +34,8 @@ static void drawMeasurement(HDC dc, RECT box, int face, int size, const wchar_t 
         GetTextExtentPoint32W(dc, value, (int)wcslen(value), &number);
         if (number.cx + gap + suffix.cx <= width || size <= 9) break;
     }
-    box.left += max(0, (width - number.cx - gap - suffix.cx) / 2);
+    if (align == DT_RIGHT) box.left += max(0, width - number.cx - gap - suffix.cx);
+    if (align == DT_CENTER) box.left += max(0, (width - number.cx - gap - suffix.cx) / 2);
     DrawTextW(dc, value, -1, &box, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
     box.left += number.cx + gap;
     box.top += number.cy - suffix.cy;
@@ -55,15 +44,20 @@ static void drawMeasurement(HDC dc, RECT box, int face, int size, const wchar_t 
     DrawTextW(dc, unit, -1, &box, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
 }
 static void drawPanel(HDC dc, int top) {
-    DWORD palette[] = {dark ? 0xf5f8fa : 0x161d21, dark ? 0xb5bfc7 : 0x536169,
-                       dark ? 0x62e4b7 : 0x00765b, dark ? 0x2e3439 : 0xeff2f4,
-                       dark ? 0x40494f : 0xd9dfe3, dark ? 0x163f37 : 0xe2f5ee,
-                       dark ? 0xffc77c : 0x915000, background};
+    int savedClip = 0;
     for (int i = 0; i < itemCount; i++) {
         const PanelItem *a = items + i;
         int x = px(a->x), y = top + px(a->y), w = px(a->w), h = px(a->h);
-        DWORD ink = reveal(palette[a->ink], (up ? compact : detail - panelHeight) + a->y);
+        DWORD ink = reveal(panelColor(dark, a->ink), (up ? compact : detail - panelHeight) + a->y);
         switch (a->kind) {
+        case panelClip:
+            savedClip = SaveDC(dc);
+            if (savedClip) IntersectClipRect(dc, x, y, px(a->x + a->w), top + px(a->y + a->h));
+            break;
+        case panelUnclip:
+            if (savedClip) RestoreDC(dc, savedClip);
+            savedClip = 0;
+            break;
         case panelText: {
             int face = (a->style & 8) ? 2 : !!(a->style & 4), size = min(23, a->h);
             HGDIOBJ old = SelectObject(dc, panelFont(face, size));
@@ -75,8 +69,12 @@ static void drawPanel(HDC dc, int top) {
             if (unit) {
                 *unit++ = 0;
                 int row = (up ? compact : detail - panelHeight) + a->y;
-                drawMeasurement(dc, box, face, size, str, unit, reveal(palette[1], row));
+                drawMeasurement(dc, box, face, size, str, unit, reveal(panelColor(dark, 1), row),
+                                (a->style & 1) ? DT_RIGHT : DT_LEFT);
             } else {
+                SIZE extent = {0};
+                while (size > 9 && GetTextExtentPoint32W(dc, str, (int)wcslen(str), &extent) && extent.cx > w)
+                    SelectObject(dc, panelFont(face, --size));
                 DrawTextW(dc, str, -1, &box,
                           DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX |
                               ((a->style & 2)   ? DT_CENTER
@@ -122,6 +120,9 @@ static void drawPanel(HDC dc, int top) {
             break;
         case panelDot:
             paintRect(dc, (RECT){x - w, y - w, x + w, y + w}, w, ink);
+            break;
+        case panelArea:
+            shadeSegment(dc,(POINT){x,y},(POINT){w,top+h},top+px(a->style),px(60),ink);
             break;
         case panelLine: {
             HPEN pen = CreatePen(PS_SOLID, max(1, px(a->style)), color(ink));

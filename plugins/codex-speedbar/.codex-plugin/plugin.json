@@ -1,12 +1,12 @@
 {
   "name": "codex-speedbar",
-  "version": "0.5.0",
-  "description": "A floating readout for live speed, tokens and cache hits for the selected local chat in Codex Desktop on macOS.",
+  "version": "0.7.0",
+  "description": "Speed, tokens and cache hits for the active Codex Desktop or CLI thread on macOS.",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Codex Speedbar (macOS)",
     "shortDescription": "Local floating token meter for macOS",
     "category": "Productivity",
-    "brandColor": "#00765B"
+    "brandColor": "#1476EF"
   }
 }

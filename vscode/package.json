@@ -1,0 +1,18 @@
+{
+  "name": "codex-speedbar",
+  "displayName": "Codex Speedbar",
+  "description": "Local speed, cache hits and token usage for the active Codex chat editor.",
+  "version": "0.7.0",
+  "publisher": "speedbar",
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.85.0" },
+  "extensionKind": ["ui"],
+  "categories": ["Other"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "speedbar.openThread", "title": "Codex Speedbar: Open Local Chat by ID" }
+    ]
+  }
+}

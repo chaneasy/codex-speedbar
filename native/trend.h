@@ -1,24 +1,20 @@
-// Shared display state. Rust owns the sampling clock and normalizes both axes.
+// The fixed-height header keeps the speed in place as samples arrive.
 #include <string.h>
-enum { trendHeight = 50, trendLimit = 49 };
+enum { compact = 82, trendLimit = 51, plotLeft = 154, plotRight = 205,
+       plotTop = 14, plotHeight = 17, plotBottom = 37 };
 static TrendPoint trend[trendLimit];
-static int trendCount, trendActive, trendEstimated;
-static double trendLow, trendHigh, trendPulse;
+static int trendCount, trendActive;
+static double trendPulse;
 static void invalidateTrend(void);
 
-void setTrend(const TrendPoint *points, int n, double low, double high,
-              int estimated, int active, double pulse) {
+void setTrend(const TrendPoint *points, int n, int active, double pulse) {
     if (n < 0 || n > trendLimit) return;
     size_t bytes = sizeof(*points) * n;
-    if (trendCount == n && trendActive == active && trendEstimated == estimated &&
-        trendLow == low && trendHigh == high && trendPulse == pulse &&
+    if (trendCount == n && trendActive == active && trendPulse == pulse &&
         !memcmp(trend, points, bytes)) return;
     memcpy(trend, points, bytes);
     trendCount = n;
-    trendLow = low;
-    trendHigh = high;
     trendActive = active;
-    trendEstimated = estimated;
     trendPulse = pulse;
     invalidateTrend();
 }
